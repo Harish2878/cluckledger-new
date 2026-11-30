@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import ExcelJS from 'exceljs'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { getReportData } from '@/lib/sqlite'
+import { getReportData } from '@/lib/db'
 import { APP_NAME, DEFAULT_SHOP_ADDRESS, DEFAULT_SHOP_CONTACT, DEFAULT_SHOP_NAME } from '@/lib/branding'
 
 export async function GET(req: NextRequest) {
-  const user = requireOwner(req)
+  const user = await requireOwner(req)
   if (!user) {
-    const auth = requireAuth(req)
+    const auth = await requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner access required' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     const to = sp.get('to') || undefined
     const exportType = sp.get('export')
 
-    const report = getReportData(period, from, to)
+    const report = await getReportData(period, from, to)
 
     if (exportType === 'excel') {
       const workbook = new ExcelJS.Workbook()

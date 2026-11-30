@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/route-guard'
-import { getDailyRate } from '@/lib/sqlite'
+import { getDailyRate } from '@/lib/db'
 import { getRateBus, PaymentStreamEvent } from '@/lib/rate-bus'
 import { DailyRateInfo } from '@/types'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const encoder = new TextEncoder()
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   let cleanup: (() => void) | null = null
 
   const stream = new ReadableStream({
-    start(controller) {
+    async start(controller) {
       const sendRate = (rate: DailyRateInfo) => {
         try {
           controller.enqueue(encoder.encode(`event: rate\ndata: ${JSON.stringify(rate)}\n\n`))
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
 
       const sendPaymentUpdate = (ev: PaymentStreamEvent) => {
         try {
-          // Strictly isolate hotel SSE notifications so Hotel A never receives Hotel B events (global shop updates '*' go to all)
+          // Strictly isolate hotel SSE notifications so Hotel A never receives Hotel B events
           if (user.role === 'hotel' && ev.hotelId !== '*' && ev.hotelId !== user.hotelId) return
           controller.enqueue(encoder.encode(`event: payment\ndata: ${JSON.stringify(ev)}\n\n`))
         } catch {
@@ -36,7 +36,8 @@ export async function GET(req: NextRequest) {
       }
 
       // Send initial rate immediately upon subscription
-      sendRate(getDailyRate())
+      const initialRate = await getDailyRate()
+      sendRate(initialRate)
 
       const onRateUpdate = (updated: DailyRateInfo) => {
         sendRate(updated)
@@ -49,36 +50,29 @@ export async function GET(req: NextRequest) {
       bus.on('rate_updated', onRateUpdate)
       bus.on('payment_updated', onPaymentUpdate)
 
+      // Send keepalive heartbeat comment every 20s
       const heartbeat = setInterval(() => {
         try {
-          controller.enqueue(encoder.encode(': keepalive\n\n'))
+          controller.enqueue(encoder.encode(': heartbeat\n\n'))
         } catch {
-          // Stream closed
+          clearInterval(heartbeat)
         }
-      }, 15000)
+      }, 20000)
 
       cleanup = () => {
-        clearInterval(heartbeat)
         bus.off('rate_updated', onRateUpdate)
         bus.off('payment_updated', onPaymentUpdate)
-        cleanup = null
+        clearInterval(heartbeat)
       }
-
-      req.signal.addEventListener('abort', () => {
-        cleanup?.()
-        try {
-          controller.close()
-        } catch {}
-      })
     },
     cancel() {
-      cleanup?.()
+      if (cleanup) cleanup()
     },
   })
 
   return new NextResponse(stream, {
     headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     },

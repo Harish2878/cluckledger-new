@@ -1,20 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { createHotel, getHotelById, listHotels } from '@/lib/sqlite'
+import { createHotel, getHotelById, listHotels } from '@/lib/db'
 
 export async function GET(req: NextRequest) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
     if (user.role === 'hotel') {
       if (!user.hotelId) return NextResponse.json({ success: true, hotels: [] })
-      const myHotel = getHotelById(user.hotelId)
+      const myHotel = await getHotelById(user.hotelId)
       return NextResponse.json({ success: true, hotels: myHotel ? [myHotel] : [] })
     }
 
     const search = new URL(req.url).searchParams.get('search') || undefined
-    const hotels = listHotels(search)
+    const hotels = await listHotels(search)
     return NextResponse.json({ success: true, hotels })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failed to load hotels' }, { status: 500 })
@@ -22,9 +22,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const user = requireOwner(req)
+  const user = await requireOwner(req)
   if (!user) {
-    const auth = requireAuth(req)
+    const auth = await requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner permission required' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -47,15 +47,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Default Discount per KG cannot be negative.' }, { status: 400 })
     }
 
-    const hotel = createHotel({
+    const hotel = await createHotel({
       name,
-      ownerName: String(body.ownerName || ''),
+      ownerName: body.ownerName ? String(body.ownerName) : undefined,
       mobile,
-      address: String(body.address || ''),
+      address: body.address ? String(body.address) : undefined,
       defaultDiscountPerKg,
+      notes: body.notes ? String(body.notes) : undefined,
       portalUsername: body.portalUsername ? String(body.portalUsername) : undefined,
       portalPassword: body.portalPassword ? String(body.portalPassword) : undefined,
-      notes: body.notes ? String(body.notes) : undefined,
     })
 
     return NextResponse.json({ success: true, hotel }, { status: 201 })

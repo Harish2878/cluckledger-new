@@ -1,10 +1,23 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/route-guard'
-import { getPaymentByReceiptUrl } from '@/lib/sqlite'
+import { getPaymentByReceiptUrl } from '@/lib/db'
 
-const RECEIPTS_DIR = path.join(process.cwd(), 'data', 'receipts')
+function getReceiptsDir(): string {
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME)
+  const dir = isServerless
+    ? path.join(os.tmpdir(), 'chicken-shop-receipts')
+    : path.join(process.cwd(), 'data', 'receipts')
+  if (!fs.existsSync(dir)) {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {}
+  }
+  return dir
+}
+
 const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -17,7 +30,7 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ filename: string }> }
 ) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { filename } = await params
@@ -26,7 +39,7 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid filename' }, { status: 400 })
   }
 
-  const payment = getPaymentByReceiptUrl(`/api/payments/receipts/${safeName}`)
+  const payment = await getPaymentByReceiptUrl(`/api/payments/receipts/${safeName}`)
   if (!payment) {
     return NextResponse.json({ error: 'Receipt record not found' }, { status: 404 })
   }
@@ -36,7 +49,8 @@ export async function GET(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const filePath = path.join(RECEIPTS_DIR, safeName)
+  const targetDir = getReceiptsDir()
+  const filePath = path.join(targetDir, safeName)
   if (!fs.existsSync(filePath)) {
     return NextResponse.json({ error: 'Receipt file missing on disk' }, { status: 404 })
   }
@@ -48,8 +62,8 @@ export async function GET(
   return new NextResponse(buffer, {
     headers: {
       'Content-Type': contentType,
-      'Content-Disposition': `inline; filename="${safeName}"`,
-      'Cache-Control': 'private, max-age=3600',
+      'Content-Disposition': `inline; filename="${payment.receiptName || safeName}"`,
+      'Cache-Control': 'private, max-age=86400',
     },
   })
 }
