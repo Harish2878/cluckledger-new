@@ -319,291 +319,42 @@ function seedInitialData(db: DatabaseSync) {
     db.prepare('INSERT INTO bill_sequence (id, last_seq) VALUES (1, 1000)').run()
   }
 
-  const disableDemoRow = db
-    .prepare("SELECT value FROM app_meta WHERE key = 'disable_demo_seed'")
-    .get() as { value: string } | undefined
-  if (disableDemoRow?.value === '1') {
-    return
+  // Permanently disable demo seed data
+  db.prepare(`
+    INSERT INTO app_meta (key, value) VALUES ('disable_demo_seed', '1')
+    ON CONFLICT(key) DO UPDATE SET value = '1'
+  `).run()
+
+  // Clean wipe of all data requested by user (runs once to clear legacy/demo rows)
+  const metaClean = db.prepare("SELECT value FROM app_meta WHERE key = 'all_data_cleared_v2'").get() as { value: string } | undefined
+  if (!metaClean || metaClean.value !== '1') {
+    db.exec(`
+      DELETE FROM bill_items;
+      DELETE FROM payments;
+      DELETE FROM bills;
+      DELETE FROM hotels;
+      DELETE FROM users WHERE role != 'owner';
+      UPDATE bill_sequence SET last_seq = 1000 WHERE id = 1;
+      INSERT INTO app_meta (key, value) VALUES ('all_data_cleared_v2', '1')
+        ON CONFLICT(key) DO UPDATE SET value = '1';
+    `)
   }
+}
 
-  const hotelCount = (db.prepare('SELECT COUNT(*) as c FROM hotels').get() as { c: number }).c
-  if (hotelCount === 0) {
-    const today = getISTDate(0)
-    const yesterday = getISTDate(-1)
-    const twoDaysAgo = getISTDate(-2)
-    const fiveDaysAgo = getISTDate(-5)
-    const now = new Date().toISOString()
-
-    db.exec('BEGIN IMMEDIATE;')
-    try {
-      const insertHotel = db.prepare(`
-        INSERT INTO hotels (id, name, owner_name, mobile, address, default_discount_paise, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      insertHotel.run(
-        'hotel_novotel',
-        'Novotel Hotel & Convention',
-        'Mr. Ravi Verma',
-        '9848012345',
-        'Hitec City, Madhapur, Hyderabad 500081',
-        4000, // ₹40/KG
-        'Morning 6:30 AM kitchen receiving. Customized ₹40/KG discount.',
-        now,
-        now
-      )
-      insertHotel.run(
-        'hotel_taj',
-        'Grand Taj Heritage',
-        'Chef Suresh Rao',
-        '9849123456',
-        'Road No 1, Banjara Hills, Hyderabad 500034',
-        6000, // ₹60/KG
-        'Bulk full-body and boneless contract. ₹60/KG discount.',
-        now,
-        now
-      )
-      insertHotel.run(
-        'hotel_palace',
-        'Royal Palace Residency',
-        'Mr. Mohammed Iqbal',
-        '9822334455',
-        'Lakdikapul Main Road, Hyderabad 500004',
-        5000, // ₹50/KG
-        'Biryani & dum cut specialist client. ₹50/KG discount.',
-        now,
-        now
-      )
-      insertHotel.run(
-        'hotel_annapurna',
-        'Annapurna Dining Hotel',
-        'Mr. K. Srinivas',
-        '9700112233',
-        'KPHP Colony, Kukatpally, Hyderabad 500072',
-        3000, // ₹30/KG
-        'Regular curry cut account. ₹30/KG discount.',
-        now,
-        now
-      )
-
-      // Seed 4 sample bills illustrating customized per-hotel discounts
-      const seedBill = (
-        id: string,
-        billNo: string,
-        billDate: string,
-        hotel: { id: string; name: string; owner: string; mobile: string; address: string; discPaise: number },
-        items: { name: string; kg: number; origRate: number; disc: number }[],
-        paidRupees: number,
-        mode: PaymentMode,
-        notes: string
-      ) => {
-        const calcItems = items.map((it, idx) =>
-          calculateBillItem({
-            id: `${id}_it_${idx + 1}`,
-            itemName: it.name,
-            quantityKg: it.kg,
-            originalRatePerKg: it.origRate,
-            discountPerKg: it.disc,
-          })
-        )
-        const totalGrams = calcItems.reduce((s, it) => s + kgToGrams(it.quantityKg), 0)
-        const totalOrigPaise = calcItems.reduce((s, it) => s + rupeesToPaise(it.originalAmount), 0)
-        const totalDiscPaise = calcItems.reduce((s, it) => s + rupeesToPaise(it.totalDiscount), 0)
-        const finalPayablePaise = totalOrigPaise - totalDiscPaise
-        const paidPaise = Math.min(rupeesToPaise(paidRupees), finalPayablePaise)
-        const remPaise = Math.max(0, finalPayablePaise - paidPaise)
-        const status = derivePaymentStatus(finalPayablePaise, paidPaise)
-
-        db.prepare(`
-          INSERT INTO bills (
-            id, bill_no, bill_date, hotel_id, hotel_name, hotel_owner_name, hotel_mobile, hotel_address,
-            hotel_default_discount_paise, bill_discount_override_paise,
-            total_quantity_grams, total_original_paise, total_discount_paise, final_payable_paise,
-            amount_paid_paise, remaining_balance_paise, payment_status, payment_mode, notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          id,
-          billNo,
-          billDate,
-          hotel.id,
-          hotel.name,
-          hotel.owner,
-          hotel.mobile,
-          hotel.address,
-          hotel.discPaise,
-          null,
-          totalGrams,
-          totalOrigPaise,
-          totalDiscPaise,
-          finalPayablePaise,
-          paidPaise,
-          remPaise,
-          status,
-          mode,
-          notes,
-          `${billDate}T08:30:00.000Z`,
-          `${billDate}T08:30:00.000Z`
-        )
-
-        const insertItem = db.prepare(`
-          INSERT INTO bill_items (
-            id, bill_id, item_no, item_name, quantity_grams,
-            original_rate_paise, discount_paise, final_rate_paise,
-            original_amount_paise, total_discount_paise, final_amount_paise
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-        calcItems.forEach((it, idx) => {
-          insertItem.run(
-            it.id,
-            id,
-            idx + 1,
-            it.itemName,
-            kgToGrams(it.quantityKg),
-            rupeesToPaise(it.originalRatePerKg),
-            rupeesToPaise(it.discountPerKg),
-            rupeesToPaise(it.finalRatePerKg),
-            rupeesToPaise(it.originalAmount),
-            rupeesToPaise(it.totalDiscount),
-            rupeesToPaise(it.finalAmount)
-          )
-        })
-
-        if (paidPaise > 0) {
-          db.prepare(`
-            INSERT INTO payments (id, bill_id, bill_no, hotel_id, hotel_name, amount_paise, payment_date, payment_mode, transaction_ref, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(
-            `pay_seed_${id}`,
-            id,
-            billNo,
-            hotel.id,
-            hotel.name,
-            paidPaise,
-            billDate,
-            mode,
-            `${mode.toUpperCase().replace(/\s+/g, '')}-${billNo.slice(-4)}`,
-            `Received against ${billNo}`,
-            `${billDate}T09:00:00.000Z`
-          )
-        }
-      }
-
-      seedBill(
-        'bill_seed_1',
-        'CS-2026-1001',
-        today,
-        {
-          id: 'hotel_novotel',
-          name: 'Novotel Hotel & Convention',
-          owner: 'Mr. Ravi Verma',
-          mobile: '9848012345',
-          address: 'Hitec City, Madhapur, Hyderabad 500081',
-          discPaise: 4000,
-        },
-        [
-          { name: 'Boneless Chicken', kg: 10, origRate: 280, disc: 40 },
-          { name: 'Wings Chicken', kg: 15, origRate: 200, disc: 40 },
-        ],
-        2500,
-        'UPI',
-        'Morning shift kitchen dispatch'
-      )
-
-      seedBill(
-        'bill_seed_2',
-        'CS-2026-1002',
-        today,
-        {
-          id: 'hotel_taj',
-          name: 'Grand Taj Heritage',
-          owner: 'Chef Suresh Rao',
-          mobile: '9849123456',
-          address: 'Road No 1, Banjara Hills, Hyderabad 500034',
-          discPaise: 6000,
-        },
-        [{ name: 'Skinless Chicken Full Body', kg: 25, origRate: 260, disc: 60 }],
-        0,
-        'Credit',
-        'Weekly credit supply order'
-      )
-
-      seedBill(
-        'bill_seed_3',
-        'CS-2026-1003',
-        yesterday,
-        {
-          id: 'hotel_palace',
-          name: 'Royal Palace Residency',
-          owner: 'Mr. Mohammed Iqbal',
-          mobile: '9822334455',
-          address: 'Lakdikapul Main Road, Hyderabad 500004',
-          discPaise: 5000,
-        },
-        [{ name: 'Dum Chicken', kg: 20, origRate: 270, disc: 50 }],
-        4400,
-        'Bank Transfer',
-        'Settled in full via NEFT'
-      )
-
-      seedBill(
-        'bill_seed_4',
-        'CS-2026-1004',
-        twoDaysAgo,
-        {
-          id: 'hotel_annapurna',
-          name: 'Annapurna Dining Hotel',
-          owner: 'Mr. K. Srinivas',
-          mobile: '9700112233',
-          address: 'KPHP Colony, Kukatpally, Hyderabad 500072',
-          discPaise: 3000,
-        },
-        [
-          { name: 'Curry Chicken', kg: 15, origRate: 250, disc: 30 },
-          { name: 'Liver', kg: 5, origRate: 170, disc: 30 },
-        ],
-        1500,
-        'Cash',
-        `Order originally dated ${fiveDaysAgo.slice(0, 4)}`
-      )
-
-      db.exec('COMMIT;')
-    } catch (e) {
-      db.exec('ROLLBACK;')
-      throw e
-    }
-  }
-
-  // Ensure each seeded hotel has a corresponding isolated Hotel login account
-  const hotelLogins = [
-    { id: 'user_hotel_novotel', hotelId: 'hotel_novotel', username: 'novotel', email: 'novotel@chickenshop.in', fullName: 'Novotel Hotel & Convention', pass: 'novotel123' },
-    { id: 'user_hotel_taj', hotelId: 'hotel_taj', username: 'grandtaj', email: 'grandtaj@chickenshop.in', fullName: 'Grand Taj Heritage', pass: 'taj123' },
-    { id: 'user_hotel_palace', hotelId: 'hotel_palace', username: 'royalpalace', email: 'royalpalace@chickenshop.in', fullName: 'Royal Palace Residency', pass: 'palace123' },
-    { id: 'user_hotel_annapurna', hotelId: 'hotel_annapurna', username: 'annapurna', email: 'annapurna@chickenshop.in', fullName: 'Annapurna Dining Hotel', pass: 'annapurna123' },
-  ]
-  const hotelExistsStmt = db.prepare('SELECT id FROM hotels WHERE id = ?')
-  const userForHotelStmt = db.prepare("SELECT id FROM users WHERE hotel_id = ? AND role = 'hotel'")
-  const insertHotelUser = db.prepare(`
-    INSERT INTO users (id, username, email, full_name, role, hotel_id, password_hash, shop_name, shop_contact, shop_address, created_at)
-    VALUES (?, ?, ?, ?, 'hotel', ?, ?, ?, ?, ?, ?)
+export function clearAllData(): void {
+  const db = getConnection()
+  db.exec(`
+    DELETE FROM bill_items;
+    DELETE FROM payments;
+    DELETE FROM bills;
+    DELETE FROM hotels;
+    DELETE FROM users WHERE role != 'owner';
+    UPDATE bill_sequence SET last_seq = 1000 WHERE id = 1;
+    INSERT INTO app_meta (key, value) VALUES ('all_data_cleared_v2', '1')
+      ON CONFLICT(key) DO UPDATE SET value = '1';
+    INSERT INTO app_meta (key, value) VALUES ('disable_demo_seed', '1')
+      ON CONFLICT(key) DO UPDATE SET value = '1';
   `)
-  for (const hl of hotelLogins) {
-    if (hotelExistsStmt.get(hl.hotelId) && !userForHotelStmt.get(hl.hotelId)) {
-      const clash = db.prepare('SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?').get(hl.username, hl.email)
-      if (!clash) {
-        insertHotelUser.run(
-          hl.id,
-          hl.username,
-          hl.email,
-          hl.fullName,
-          hl.hotelId,
-          hashPassword(hl.pass),
-          DEFAULT_SHOP_NAME,
-          DEFAULT_SHOP_CONTACT,
-          DEFAULT_SHOP_ADDRESS,
-          now
-        )
-      }
-    }
-  }
 }
 
 function mapUserRow(db: DatabaseSync, row: any): User {
