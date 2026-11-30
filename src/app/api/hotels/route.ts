@@ -1,0 +1,65 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { requireAuth, requireOwner } from '@/lib/route-guard'
+import { createHotel, getHotelById, listHotels } from '@/lib/sqlite'
+
+export async function GET(req: NextRequest) {
+  const user = requireAuth(req)
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  try {
+    if (user.role === 'hotel') {
+      if (!user.hotelId) return NextResponse.json({ success: true, hotels: [] })
+      const myHotel = getHotelById(user.hotelId)
+      return NextResponse.json({ success: true, hotels: myHotel ? [myHotel] : [] })
+    }
+
+    const search = new URL(req.url).searchParams.get('search') || undefined
+    const hotels = listHotels(search)
+    return NextResponse.json({ success: true, hotels })
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || 'Failed to load hotels' }, { status: 500 })
+  }
+}
+
+export async function POST(req: NextRequest) {
+  const user = requireOwner(req)
+  if (!user) {
+    const auth = requireAuth(req)
+    return NextResponse.json(
+      { error: auth ? 'Forbidden: Shop Owner permission required' : 'Unauthorized' },
+      { status: auth ? 403 : 401 }
+    )
+  }
+
+  try {
+    const body = await req.json()
+    const name = String(body.name || '').trim()
+    const mobile = String(body.mobile || '').trim()
+    const defaultDiscountPerKg = Number(body.defaultDiscountPerKg ?? 0)
+
+    if (name.length < 2) {
+      return NextResponse.json({ error: 'Hotel Name must be at least 2 characters.' }, { status: 400 })
+    }
+    if (!mobile || mobile.length < 7) {
+      return NextResponse.json({ error: 'Please enter a valid mobile number.' }, { status: 400 })
+    }
+    if (!Number.isFinite(defaultDiscountPerKg) || defaultDiscountPerKg < 0) {
+      return NextResponse.json({ error: 'Default Discount per KG cannot be negative.' }, { status: 400 })
+    }
+
+    const hotel = createHotel({
+      name,
+      ownerName: String(body.ownerName || ''),
+      mobile,
+      address: String(body.address || ''),
+      defaultDiscountPerKg,
+      portalUsername: body.portalUsername ? String(body.portalUsername) : undefined,
+      portalPassword: body.portalPassword ? String(body.portalPassword) : undefined,
+      notes: body.notes ? String(body.notes) : undefined,
+    })
+
+    return NextResponse.json({ success: true, hotel }, { status: 201 })
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || 'Failed to create hotel' }, { status: 400 })
+  }
+}

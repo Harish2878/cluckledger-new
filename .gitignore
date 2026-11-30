@@ -1,0 +1,27 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Production & Next.js build outputs
+/.next/
+/out/
+/build
+next-env.d.ts
+
+# Local SQLite database & uploaded payment receipts
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment variables & logs
+.env*
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
