@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -37,8 +38,50 @@ import {
   DEFAULT_SHOP_NAME,
 } from './branding'
 
-const DATA_DIR = path.join(process.cwd(), 'data')
-const DB_PATH = path.join(DATA_DIR, 'chicken_shop.db')
+function resolveDataDir(): string {
+  if (process.env.DATA_DIR) {
+    return process.env.DATA_DIR
+  }
+
+  // Detect serverless hosting environments (Vercel, AWS Lambda, Netlify, etc.)
+  const isServerless = Boolean(
+    process.env.VERCEL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.NETLIFY ||
+    process.env.NOW_REGION
+  )
+
+  if (isServerless) {
+    return path.join(os.tmpdir(), 'chicken-shop-data')
+  }
+
+  // Local development or persistent server environment
+  const localDir = path.join(process.cwd(), 'data')
+  try {
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true })
+    }
+    return localDir
+  } catch {
+    // Fallback if localDir is read-only
+    return path.join(os.tmpdir(), 'chicken-shop-data')
+  }
+}
+
+function getDbPath(): string {
+  if (process.env.DATABASE_PATH) {
+    return process.env.DATABASE_PATH
+  }
+  const dir = resolveDataDir()
+  if (!fs.existsSync(dir)) {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {
+      return path.join(os.tmpdir(), 'chicken_shop.db')
+    }
+  }
+  return path.join(dir, 'chicken_shop.db')
+}
 
 const globalForSqlite = globalThis as unknown as {
   __CHICKEN_SHOP_SQLITE__?: DatabaseSync
@@ -49,13 +92,14 @@ function getConnection(): DatabaseSync {
     return globalForSqlite.__CHICKEN_SHOP_SQLITE__
   }
 
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true })
-  }
-
-  const db = new DatabaseSync(DB_PATH)
+  const dbPath = getDbPath()
+  const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA foreign_keys = ON;')
-  db.exec('PRAGMA journal_mode = WAL;')
+  try {
+    db.exec('PRAGMA journal_mode = WAL;')
+  } catch {
+    db.exec('PRAGMA journal_mode = DELETE;')
+  }
 
   initSchema(db)
   seedInitialData(db)
