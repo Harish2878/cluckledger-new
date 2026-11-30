@@ -187,7 +187,8 @@ INSERT INTO public.users (
     'Shop Owner',
     'owner',
     NULL,
-    '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9',
+    -- Password hash for 'admin123'
+    'a1b2c3d4e5f60718293a4b5c6d7e8f90:7c43f80888aec4f243a0260d244acb67ec6cf57fbd24d638206bd49f858714c66d1f344dfc0fd966549384e2021176646919ef63add209a8201a7ee09fab58f1',
     'Sri Kanakadurga Chicken Center',
     '99489 26828',
     'Bandlamudi Complex, Near Narayana college Amaravathi Road, Guntur, Andhra Pradesh, India.'
