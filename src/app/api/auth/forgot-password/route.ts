@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { initiatePasswordReset } from '@/lib/db'
+import { initiatePasswordReset } from '@/lib/sqlite'
 
 export async function POST(req: NextRequest) {
   try {
@@ -9,7 +9,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter your username or email address.' }, { status: 400 })
     }
 
-    const result = await initiatePasswordReset(usernameOrEmail)
+    const result = initiatePasswordReset(usernameOrEmail)
     if (!result.found) {
       return NextResponse.json({ error: 'No account found matching that username or email.' }, { status: 404 })
     }

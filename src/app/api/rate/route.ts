@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { getDailyRate, getDailyRateHistory, updateDailyRate } from '@/lib/db'
+import { getDailyRate, getDailyRateHistory, updateDailyRate } from '@/lib/sqlite'
 
 export async function GET(req: NextRequest) {
-  const user = await requireAuth(req)
+  const user = requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
-    const rate = await getDailyRate()
-    const history = user.role === 'owner' ? await getDailyRateHistory(15) : []
+    const rate = getDailyRate()
+    const history = user.role === 'owner' ? getDailyRateHistory(15) : []
     return NextResponse.json({ success: true, rate, history })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failed to fetch daily rate' }, { status: 500 })
@@ -16,9 +16,9 @@ export async function GET(req: NextRequest) {
 }
 
 async function handleRateMutation(req: NextRequest) {
-  const user = await requireOwner(req)
+  const user = requireOwner(req)
   if (!user) {
-    const auth = await requireAuth(req)
+    const auth = requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Only Shop Owner can update daily chicken rate.' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -32,8 +32,8 @@ async function handleRateMutation(req: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid positive chicken rate per KG.' }, { status: 400 })
     }
 
-    const rate = await updateDailyRate(ratePerKg, user)
-    const history = await getDailyRateHistory(15)
+    const rate = updateDailyRate(ratePerKg, user)
+    const history = getDailyRateHistory(15)
     return NextResponse.json({ success: true, rate, history })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failed to update daily rate' }, { status: 400 })

@@ -13,7 +13,6 @@ import ReportsView from '@/components/reports/ReportsView'
 import HotelPortalView from '@/components/portal/HotelPortalView'
 import InvoiceModal from '@/components/billing/InvoiceModal'
 import BrandFooter from '@/components/branding/BrandFooter'
-import { getSupabaseBrowserClient } from '@/lib/supabase'
 import {
   DEFAULT_SHOP_ADDRESS,
   DEFAULT_SHOP_CONTACT,
@@ -46,10 +45,6 @@ export default function App() {
   const [bills, setBills] = useState<Bill[]>([])
   const [payments, setPayments] = useState<PaymentRecord[]>([])
   const [itemSuggestions, setItemSuggestions] = useState<string[]>([])
-  const [databaseInfo, setDatabaseInfo] = useState<{ provider: string; isSupabase: boolean }>({
-    provider: 'Supabase PostgreSQL',
-    isSupabase: true,
-  })
   const [loading, setLoading] = useState(false)
 
   // Modals & Shortcuts
@@ -136,10 +131,6 @@ export default function App() {
           settingsRes.json(),
         ])
 
-        if (settingsData.database) {
-          setDatabaseInfo(settingsData.database)
-        }
-
         if (settingsData.success && settingsData.shop) {
           setUser((prev) =>
             prev &&
@@ -186,60 +177,11 @@ export default function App() {
     [user]
   )
 
-  // 3. Initial load + Supabase Realtime & Server-Sent Events (SSE) for Daily Chicken Rate & Payments
+  // 3. Initial load + Real-time Server-Sent Events (SSE) for Daily Chicken Rate & Payments
   useEffect(() => {
     if (!user) return
     fetchAllData()
 
-    // 3a. Supabase Native Realtime WebSocket Subscription
-    const sbClient = getSupabaseBrowserClient()
-    let sbChannel: any = null
-
-    if (sbClient) {
-      try {
-        sbChannel = sbClient
-          .channel('cluckledger_realtime')
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'daily_rates' },
-            (payload) => {
-              if (payload.new && typeof (payload.new as any).rate_paise === 'number') {
-                setDailyRate({
-                  ratePerKg: (payload.new as any).rate_paise / 100,
-                  updatedAt: (payload.new as any).updated_at,
-                  updatedByName: (payload.new as any).updated_by_name || 'Shop Owner',
-                })
-              }
-            }
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'bills' },
-            () => {
-              fetchAllData({ silent: true })
-            }
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'payments' },
-            () => {
-              fetchAllData({ silent: true })
-            }
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'hotels' },
-            () => {
-              fetchAllData({ silent: true })
-            }
-          )
-          .subscribe()
-      } catch (err) {
-        console.warn('Supabase Realtime subscription note:', err)
-      }
-    }
-
-    // 3b. Real-time Server-Sent Events (SSE) Fallback
     const es = new EventSource('/api/rate/stream')
     const onRateUpdate = (ev: MessageEvent) => {
       try {
@@ -261,11 +203,6 @@ export default function App() {
     }, 20000)
 
     return () => {
-      if (sbClient && sbChannel) {
-        try {
-          sbClient.removeChannel(sbChannel)
-        } catch {}
-      }
       es.removeEventListener('rate', onRateUpdate)
       es.removeEventListener('payment', onPaymentOrBillUpdate)
       es.close()
@@ -407,7 +344,6 @@ export default function App() {
       <div className={`flex-1 flex flex-col ${activeInvoiceBill ? 'no-print' : ''}`}>
         <Header
           user={user}
-          databaseInfo={databaseInfo}
           onLogout={handleLogout}
           onQuickNewBill={() => openCreateBillScreen(null)}
           onOpenShopSettings={openShopSettings}

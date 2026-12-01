@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react'
-import { Plus, LogOut, Calendar, Phone, Settings, Menu, MapPin, Database } from 'lucide-react'
+import { Plus, LogOut, Calendar, Phone, Settings, Menu, MapPin } from 'lucide-react'
 import { User } from '@/types'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 import {
@@ -14,7 +14,6 @@ import {
 
 interface HeaderProps {
   user: User
-  databaseInfo?: { provider: string; isSupabase: boolean }
   onLogout: () => void
   onQuickNewBill: () => void
   onOpenShopSettings: () => void
@@ -23,7 +22,6 @@ interface HeaderProps {
 
 export default function Header({
   user,
-  databaseInfo,
   onLogout,
   onQuickNewBill,
   onOpenShopSettings,
@@ -98,12 +96,6 @@ export default function Header({
       </div>
 
       <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-        <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100/90 border border-slate-200/70 text-slate-700 text-xs font-semibold">
-          <Database className={`w-3.5 h-3.5 ${databaseInfo?.isSupabase ? 'text-emerald-600' : 'text-blue-600'}`} />
-          <span className="text-[11px] font-bold">{databaseInfo?.provider || 'Supabase PostgreSQL'}</span>
-          <span className={`w-2 h-2 rounded-full ${databaseInfo?.isSupabase ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500'}`} />
-        </div>
-
         <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold">
           <Calendar className="w-3.5 h-3.5 text-red-600" />
           <span>{todayStr}</span>

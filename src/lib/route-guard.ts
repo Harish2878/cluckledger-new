@@ -1,16 +1,16 @@
 import { NextRequest } from 'next/server'
 import { getSessionFromRequest } from './auth'
-import { getUserById } from './db'
+import { getUserById } from './sqlite'
 import { User } from '@/types'
 
-export async function requireAuth(req: NextRequest): Promise<User | null> {
+export function requireAuth(req: NextRequest): User | null {
   const session = getSessionFromRequest(req)
   if (!session) return null
-  return await getUserById(session.userId)
+  return getUserById(session.userId)
 }
 
-export async function requireOwner(req: NextRequest): Promise<User | null> {
-  const user = await requireAuth(req)
+export function requireOwner(req: NextRequest): User | null {
+  const user = requireAuth(req)
   if (!user || user.role !== 'owner') return null
   return user
 }

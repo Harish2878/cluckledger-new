@@ -1,12 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/route-guard'
-import { listPayments, recordPayment, submitHotelPayment } from '@/lib/db'
+import { listPayments, recordPayment, submitHotelPayment } from '@/lib/sqlite'
 import { PaymentApprovalStatus, PaymentMode } from '@/types'
 
+const RECEIPTS_DIR = path.join(process.cwd(), 'data', 'receipts')
 const MAX_RECEIPT_BYTES = 5 * 1024 * 1024 // 5 MB
 const ALLOWED_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.pdf'])
 const MIME_TO_EXT: Record<string, string> = {
@@ -15,19 +15,6 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/jpg': '.jpg',
   'image/webp': '.webp',
   'application/pdf': '.pdf',
-}
-
-function getReceiptsDir(): string {
-  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME)
-  const dir = isServerless
-    ? path.join(os.tmpdir(), 'chicken-shop-receipts')
-    : path.join(process.cwd(), 'data', 'receipts')
-  if (!fs.existsSync(dir)) {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-    } catch {}
-  }
-  return dir
 }
 
 async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; receiptName: string }> {
@@ -46,9 +33,12 @@ async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; re
     throw new Error('Receipt must be a PNG, JPG, WEBP image, or PDF document.')
   }
 
-  const targetDir = getReceiptsDir()
+  if (!fs.existsSync(RECEIPTS_DIR)) {
+    fs.mkdirSync(RECEIPTS_DIR, { recursive: true })
+  }
+
   const safeFilename = `rcpt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`
-  const targetPath = path.join(targetDir, safeFilename)
+  const targetPath = path.join(RECEIPTS_DIR, safeFilename)
   const buf = Buffer.from(await file.arrayBuffer())
   fs.writeFileSync(targetPath, buf)
 
@@ -59,7 +49,7 @@ async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; re
 }
 
 export async function GET(req: NextRequest) {
-  const user = await requireAuth(req)
+  const user = requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
@@ -72,7 +62,7 @@ export async function GET(req: NextRequest) {
         ? (statusParam as PaymentApprovalStatus)
         : undefined
 
-    const payments = await listPayments({
+    const payments = listPayments({
       hotelId: enforcedHotelId,
       billId: sp.get('billId') || undefined,
       approvalStatus,
@@ -84,7 +74,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const user = await requireAuth(req)
+  const user = requireAuth(req)
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -135,7 +125,7 @@ export async function POST(req: NextRequest) {
       if (!user.hotelId) {
         return NextResponse.json({ error: 'Hotel account is not linked to a hotel record.' }, { status: 403 })
       }
-      const payment = await submitHotelPayment({
+      const payment = submitHotelPayment({
         hotelId: user.hotelId,
         amount,
         paymentDate,
@@ -144,14 +134,13 @@ export async function POST(req: NextRequest) {
         receiptUrl,
         receiptName,
         notes,
-        submittedByName: user.fullName || user.username,
         actor: user,
       })
       return NextResponse.json({ success: true, payment, payments: [payment] }, { status: 201 })
     }
 
     // Shop Owner direct receipt recording (confirmed immediately)
-    const payments = await recordPayment({
+    const payments = recordPayment({
       hotelId,
       billId,
       amount,

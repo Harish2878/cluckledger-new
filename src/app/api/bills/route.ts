@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { createBill, getItemNameSuggestions, listBills } from '@/lib/db'
+import { createBill, getItemNameSuggestions, listBills } from '@/lib/sqlite'
 
 export async function GET(req: NextRequest) {
-  const user = await requireAuth(req)
+  const user = requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
     const enforcedHotelId =
       user.role === 'hotel' ? user.hotelId || '__none__' : sp.get('hotelId') || undefined
 
-    const bills = await listBills({
+    const bills = listBills({
       hotelId: enforcedHotelId,
       date: sp.get('date') || undefined,
       fromDate: sp.get('fromDate') || undefined,
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
       search: sp.get('search') || undefined,
     })
 
-    const itemSuggestions = user.role === 'owner' ? await getItemNameSuggestions() : []
+    const itemSuggestions = user.role === 'owner' ? getItemNameSuggestions() : []
     return NextResponse.json({ success: true, bills, itemSuggestions })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Failed to fetch bills' }, { status: 500 })
@@ -29,9 +29,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const user = await requireOwner(req)
+  const user = requireOwner(req)
   if (!user) {
-    const auth = await requireAuth(req)
+    const auth = requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner permission required' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json()
-    const bill = await createBill({
+    const bill = createBill({
       date: String(body.date || ''),
       hotelId: String(body.hotelId || ''),
       billDiscountOverridePerKg:

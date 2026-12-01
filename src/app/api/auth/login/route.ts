@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { authenticateUser } from '@/lib/db'
+import { authenticateUser } from '@/lib/sqlite'
 import { signSessionToken, SESSION_COOKIE_CONFIG } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Username and password are required.' }, { status: 400 })
     }
 
-    const user = await authenticateUser(username, password)
+    const user = authenticateUser(username, password)
     if (!user) {
       return NextResponse.json({ error: 'Invalid username or password.' }, { status: 401 })
     }

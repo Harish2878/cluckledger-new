@@ -1,25 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { getShopProfile, updateShopSettings, isUsingSupabase } from '@/lib/db'
+import { getShopProfile, updateShopSettings } from '@/lib/sqlite'
 
 export async function GET(req: NextRequest) {
-  const user = await requireAuth(req)
+  const user = requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const shop = await getShopProfile()
-  return NextResponse.json({
-    success: true,
-    shop,
-    database: {
-      provider: isUsingSupabase() ? 'Supabase PostgreSQL' : 'Local SQLite',
-      isSupabase: isUsingSupabase(),
-    },
-  })
+  return NextResponse.json({ success: true, shop: getShopProfile() })
 }
 
 export async function PUT(req: NextRequest) {
-  const user = await requireOwner(req)
+  const user = requireOwner(req)
   if (!user) {
-    const auth = await requireAuth(req)
+    const auth = requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner permission required' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -34,7 +26,7 @@ export async function PUT(req: NextRequest) {
         { status: 400 }
       )
     }
-    const updated = await updateShopSettings(user.id, {
+    const updated = updateShopSettings(user.id, {
       shopName: String(body.shopName),
       shopContact: String(body.shopContact),
       shopAddress: String(body.shopAddress),
