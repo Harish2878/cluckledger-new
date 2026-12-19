@@ -11,6 +11,7 @@ import {
   Hotel,
   HotelPortalSummary,
   HotelReportRow,
+  OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
@@ -492,10 +493,12 @@ export async function supabaseListHotels(search?: string): Promise<Hotel[]> {
       pendingAmount: 0,
       pendingCount: 0,
     }
+    const openingBalancePaise = Math.max(0, Number(r.opening_balance_paise || 0))
     const totalSalesPaise = bAgg.sales
     const confirmedPaidPaise = pAgg.confirmedPaid
-    const outstandingPaise = Math.max(0, totalSalesPaise - confirmedPaidPaise)
-    const advanceCreditPaise = Math.max(0, confirmedPaidPaise - totalSalesPaise)
+    const totalObligationPaise = openingBalancePaise + totalSalesPaise
+    const outstandingPaise = Math.max(0, totalObligationPaise - confirmedPaidPaise)
+    const advanceCreditPaise = Math.max(0, confirmedPaidPaise - totalObligationPaise)
 
     return {
       id: r.id,
@@ -504,6 +507,7 @@ export async function supabaseListHotels(search?: string): Promise<Hotel[]> {
       mobile: r.mobile,
       address: r.address,
       defaultDiscountPerKg: paiseToRupees(Number(r.default_discount_paise || 0)),
+      openingBalance: paiseToRupees(openingBalancePaise),
       portalUsername: userMap.get(r.id) || null,
       notes: r.notes || undefined,
       createdAt: r.created_at,
@@ -653,15 +657,19 @@ export async function supabaseCreateHotel(input: {
   mobile: string
   address?: string
   defaultDiscountPerKg?: number
+  openingBalance?: number
   notes?: string
   portalUsername?: string
   portalPassword?: string
+  updatedById?: string
+  updatedByName?: string
 }): Promise<Hotel> {
   await ensureSupabaseSeeded()
   const sb = getSupabaseAdmin()
   const id = `hotel_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
   const now = new Date().toISOString()
   const discPaise = Math.max(0, rupeesToPaise(Number(input.defaultDiscountPerKg) || 0))
+  const openingPaise = Math.max(0, rupeesToPaise(Number(input.openingBalance) || 0))
 
   mustOk(
     await sb.from('hotels').insert({
@@ -671,12 +679,30 @@ export async function supabaseCreateHotel(input: {
       mobile: input.mobile.trim(),
       address: (input.address || '').trim(),
       default_discount_paise: discPaise,
+      opening_balance_paise: openingPaise,
       notes: input.notes?.trim() || null,
       created_at: now,
       updated_at: now,
     }),
     'createHotel'
   )
+
+  if (openingPaise > 0) {
+    const histId = `obh_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+    mustOk(
+      await sb.from('hotel_opening_balance_history').insert({
+        id: histId,
+        hotel_id: id,
+        previous_balance_paise: 0,
+        new_balance_paise: openingPaise,
+        note: 'Initial opening balance on hotel registration',
+        updated_by_id: input.updatedById || null,
+        updated_by_name: input.updatedByName || 'Shop Owner',
+        created_at: now,
+      }),
+      'createHotel.openingBalanceHistory'
+    )
+  }
 
   if (input.portalUsername?.trim()) {
     try {
@@ -700,9 +726,13 @@ export async function supabaseUpdateHotel(
     mobile: string
     address: string
     defaultDiscountPerKg: number
+    openingBalance: number
+    openingBalanceNote: string
     portalUsername: string
     portalPassword: string
     notes: string
+    updatedById: string
+    updatedByName: string
   }>
 ): Promise<Hotel | null> {
   const sb = getSupabaseAdmin()
@@ -715,6 +745,11 @@ export async function supabaseUpdateHotel(
     updates.defaultDiscountPerKg !== undefined
       ? Math.max(0, rupeesToPaise(Number(updates.defaultDiscountPerKg) || 0))
       : Number(existing.default_discount_paise || 0)
+  const existingOpeningPaise = Math.max(0, Number(existing.opening_balance_paise || 0))
+  const nextOpeningPaise =
+    updates.openingBalance !== undefined
+      ? Math.max(0, rupeesToPaise(Number(updates.openingBalance) || 0))
+      : existingOpeningPaise
 
   mustOk(
     await sb
@@ -725,12 +760,30 @@ export async function supabaseUpdateHotel(
         mobile: updates.mobile !== undefined ? updates.mobile.trim() : existing.mobile,
         address: updates.address !== undefined ? updates.address.trim() : existing.address,
         default_discount_paise: discPaise,
+        opening_balance_paise: nextOpeningPaise,
         notes: updates.notes !== undefined ? updates.notes.trim() || null : existing.notes,
         updated_at: now,
       })
       .eq('id', id),
     'updateHotel'
   )
+
+  if (nextOpeningPaise !== existingOpeningPaise) {
+    const histId = `obh_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+    mustOk(
+      await sb.from('hotel_opening_balance_history').insert({
+        id: histId,
+        hotel_id: id,
+        previous_balance_paise: existingOpeningPaise,
+        new_balance_paise: nextOpeningPaise,
+        note: (updates.openingBalanceNote || 'Opening balance updated by Shop Owner').trim(),
+        updated_by_id: updates.updatedById || null,
+        updated_by_name: updates.updatedByName || 'Shop Owner',
+        created_at: now,
+      }),
+      'updateHotel.openingBalanceHistory'
+    )
+  }
 
   if (updates.portalUsername !== undefined && updates.portalUsername.trim()) {
     await upsertHotelPortalUser(id, nextName, updates.portalUsername, updates.portalPassword)
@@ -748,6 +801,48 @@ export async function supabaseUpdateHotel(
   }
 
   return supabaseGetHotelById(id)
+}
+
+export async function supabaseGetHotelOpeningBalanceHistory(
+  hotelId: string
+): Promise<OpeningBalanceHistoryItem[]> {
+  const sb = getSupabaseAdmin()
+  const rows =
+    mustData(
+      await sb
+        .from('hotel_opening_balance_history')
+        .select('*')
+        .eq('hotel_id', hotelId)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      'getHotelOpeningBalanceHistory'
+    ) || []
+
+  return rows.map((r) => ({
+    id: r.id,
+    hotelId: r.hotel_id,
+    previousBalance: paiseToRupees(Number(r.previous_balance_paise || 0)),
+    newBalance: paiseToRupees(Number(r.new_balance_paise || 0)),
+    note: r.note || '',
+    updatedById: r.updated_by_id || null,
+    updatedByName: r.updated_by_name || 'Shop Owner',
+    createdAt: r.created_at,
+  }))
+}
+
+export async function supabaseUpdateHotelOpeningBalance(
+  hotelId: string,
+  newOpeningBalance: number,
+  note: string,
+  updatedById?: string | null,
+  updatedByName = 'Shop Owner'
+): Promise<Hotel | null> {
+  return supabaseUpdateHotel(hotelId, {
+    openingBalance: newOpeningBalance,
+    openingBalanceNote: note || 'Opening balance adjusted',
+    updatedById: updatedById || undefined,
+    updatedByName,
+  })
 }
 
 export async function supabaseDeleteHotel(id: string): Promise<{ deleted: boolean; error?: string }> {
@@ -1499,6 +1594,7 @@ export async function supabaseGetDashboardSummary(): Promise<DashboardSummary> {
       ownerName: h.ownerName,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       totalBills: h.totalBills,
       totalSales: h.totalSales,
       totalPaid: h.totalPaid,
@@ -1550,6 +1646,7 @@ export async function supabaseGetHotelPortalSummary(hotelId: string): Promise<Ho
     hotel,
     dailyRate: rateInfo,
     totalBills: bills.length,
+    openingBalance: hotel.openingBalance,
     totalOriginalAmount,
     totalDiscountsSaved,
     totalBilledAmount: hotel.totalSales,
@@ -1607,6 +1704,7 @@ export async function supabaseGetReportData(
       hotelName: h.name,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       ordersCount: 0,
       totalKg: 0,
       originalAmount: 0,
@@ -1625,6 +1723,7 @@ export async function supabaseGetReportData(
         hotelName: b.hotelName,
         mobile: b.hotelMobile,
         defaultDiscountPerKg: b.hotelDefaultDiscountSnapshot,
+        openingBalance: 0,
         ordersCount: 0,
         totalKg: 0,
         originalAmount: 0,
@@ -1652,6 +1751,7 @@ export async function supabaseGetReportData(
       ownerName: h.ownerName,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       totalBills: h.totalBills,
       totalSales: h.totalSales,
       totalPaid: h.totalPaid,

@@ -9,6 +9,7 @@ import {
   DashboardSummary,
   Hotel,
   HotelPortalSummary,
+  OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
@@ -101,9 +102,12 @@ export async function createHotel(input: {
   mobile: string
   address?: string
   defaultDiscountPerKg?: number
+  openingBalance?: number
   notes?: string
   portalUsername?: string
   portalPassword?: string
+  updatedById?: string
+  updatedByName?: string
 }): Promise<Hotel> {
   if (isSupabaseConfigured()) {
     return supabaseDb.supabaseCreateHotel(input)
@@ -114,9 +118,12 @@ export async function createHotel(input: {
     mobile: input.mobile,
     address: input.address || '',
     defaultDiscountPerKg: input.defaultDiscountPerKg ?? 0,
+    openingBalance: input.openingBalance ?? 0,
     portalUsername: input.portalUsername,
     portalPassword: input.portalPassword,
     notes: input.notes,
+    updatedById: input.updatedById,
+    updatedByName: input.updatedByName,
   })
 }
 
@@ -128,15 +135,53 @@ export async function updateHotel(
     mobile: string
     address: string
     defaultDiscountPerKg: number
+    openingBalance: number
+    openingBalanceNote: string
     portalUsername: string
     portalPassword: string
     notes: string
+    updatedById: string
+    updatedByName: string
   }>
 ): Promise<Hotel | null> {
   if (isSupabaseConfigured()) {
     return supabaseDb.supabaseUpdateHotel(id, updates)
   }
   return sqlite.updateHotel(id, updates)
+}
+
+export async function getHotelOpeningBalanceHistory(
+  hotelId: string
+): Promise<OpeningBalanceHistoryItem[]> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseGetHotelOpeningBalanceHistory(hotelId)
+  }
+  return sqlite.getHotelOpeningBalanceHistory(hotelId)
+}
+
+export async function updateHotelOpeningBalance(
+  hotelId: string,
+  newOpeningBalance: number,
+  note: string,
+  updatedById?: string | null,
+  updatedByName?: string
+): Promise<Hotel | null> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseUpdateHotelOpeningBalance(
+      hotelId,
+      newOpeningBalance,
+      note,
+      updatedById,
+      updatedByName
+    )
+  }
+  return sqlite.updateHotelOpeningBalance(
+    hotelId,
+    newOpeningBalance,
+    note,
+    updatedById,
+    updatedByName
+  )
 }
 
 export async function deleteHotel(id: string): Promise<{ deleted: boolean; error?: string }> {

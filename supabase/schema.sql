@@ -25,10 +25,25 @@ CREATE TABLE IF NOT EXISTS public.hotels (
   mobile TEXT NOT NULL,
   address TEXT NOT NULL DEFAULT '',
   default_discount_paise BIGINT NOT NULL DEFAULT 0 CHECK (default_discount_paise >= 0),
+  opening_balance_paise BIGINT NOT NULL DEFAULT 0 CHECK (opening_balance_paise >= 0),
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS public.hotel_opening_balance_history (
+  id TEXT PRIMARY KEY,
+  hotel_id TEXT NOT NULL REFERENCES public.hotels(id) ON DELETE CASCADE,
+  previous_balance_paise BIGINT NOT NULL CHECK (previous_balance_paise >= 0),
+  new_balance_paise BIGINT NOT NULL CHECK (new_balance_paise >= 0),
+  note TEXT NOT NULL DEFAULT '',
+  updated_by_id TEXT,
+  updated_by_name TEXT NOT NULL DEFAULT 'Shop Owner',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_opening_balance_history_hotel_id
+  ON public.hotel_opening_balance_history(hotel_id, created_at DESC);
 
 DROP TRIGGER IF EXISTS trg_hotels_updated_at ON public.hotels;
 CREATE TRIGGER trg_hotels_updated_at
@@ -351,6 +366,22 @@ CREATE POLICY "app_meta_owner_all"
   USING (public.current_app_role() = 'owner')
   WITH CHECK (public.current_app_role() = 'owner');
 
+ALTER TABLE public.hotel_opening_balance_history ENABLE ROW LEVEL SECURITY;
+
+GRANT ALL ON TABLE public.hotel_opening_balance_history TO postgres, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.hotel_opening_balance_history TO authenticated;
+
+DROP POLICY IF EXISTS "opening_balance_history_owner_all" ON public.hotel_opening_balance_history;
+CREATE POLICY "opening_balance_history_owner_all"
+  ON public.hotel_opening_balance_history FOR ALL TO authenticated
+  USING (public.current_app_role() = 'owner')
+  WITH CHECK (public.current_app_role() = 'owner');
+
+DROP POLICY IF EXISTS "opening_balance_history_hotel_select" ON public.hotel_opening_balance_history;
+CREATE POLICY "opening_balance_history_hotel_select"
+  ON public.hotel_opening_balance_history FOR SELECT TO authenticated
+  USING (hotel_id = public.current_hotel_id());
+
 -- ------------------------------------------------------------------------------
 -- 4. SUPABASE REALTIME & STORAGE BUCKET
 -- ------------------------------------------------------------------------------
@@ -359,6 +390,7 @@ ALTER TABLE public.daily_rate_history REPLICA IDENTITY FULL;
 ALTER TABLE public.bills REPLICA IDENTITY FULL;
 ALTER TABLE public.payments REPLICA IDENTITY FULL;
 ALTER TABLE public.hotels REPLICA IDENTITY FULL;
+ALTER TABLE public.hotel_opening_balance_history REPLICA IDENTITY FULL;
 
 DO $$
 BEGIN
@@ -395,6 +427,13 @@ BEGIN
     WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'hotels'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.hotels;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'hotel_opening_balance_history'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.hotel_opening_balance_history;
   END IF;
 END
 $$;

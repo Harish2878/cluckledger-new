@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { DailyRateInfo, PaymentRecord } from '@/types'
 
 export interface PaymentStreamEvent {
-  type: 'payment_submitted' | 'payment_reviewed' | 'payment_recorded' | 'bill_created' | 'shop_updated'
+  type: 'payment_submitted' | 'payment_reviewed' | 'payment_recorded' | 'bill_created' | 'shop_updated' | 'opening_balance_updated'
   hotelId: string
   payment?: PaymentRecord
   billId?: string

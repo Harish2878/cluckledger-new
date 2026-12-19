@@ -16,9 +16,11 @@ import {
   AlertCircle,
   Tag,
   Receipt,
+  History,
+  WalletCards,
 } from 'lucide-react'
-import { Bill, Hotel, PaymentRecord } from '@/types'
-import { formatINR } from '@/lib/calculations'
+import { Bill, Hotel, OpeningBalanceHistoryItem, PaymentRecord } from '@/types'
+import { formatDateTimeIST, formatINR } from '@/lib/calculations'
 
 interface HotelsViewProps {
   hotels: Hotel[]
@@ -48,11 +50,22 @@ export default function HotelsView({
   const [mobile, setMobile] = useState('')
   const [address, setAddress] = useState('')
   const [defaultDiscountPerKg, setDefaultDiscountPerKg] = useState<string>('40')
+  const [openingBalance, setOpeningBalance] = useState<string>('0')
+  const [openingBalanceNote, setOpeningBalanceNote] = useState<string>('')
   const [portalUsername, setPortalUsername] = useState('')
   const [portalPassword, setPortalPassword] = useState('')
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  // Opening Balance Edit & Audit History Modal State
+  const [obHotel, setObHotel] = useState<Hotel | null>(null)
+  const [obAmount, setObAmount] = useState('0')
+  const [obNote, setObNote] = useState('')
+  const [obHistory, setObHistory] = useState<OpeningBalanceHistoryItem[]>([])
+  const [obLoading, setObLoading] = useState(false)
+  const [obSaving, setObSaving] = useState(false)
+  const [obError, setObError] = useState('')
 
   const openCreateModal = () => {
     setEditingHotel(null)
@@ -61,6 +74,8 @@ export default function HotelsView({
     setMobile('')
     setAddress('')
     setDefaultDiscountPerKg('0')
+    setOpeningBalance('0')
+    setOpeningBalanceNote('')
     setPortalUsername('')
     setPortalPassword('')
     setNotes('')
@@ -75,11 +90,67 @@ export default function HotelsView({
     setMobile(h.mobile)
     setAddress(h.address || '')
     setDefaultDiscountPerKg(String(h.defaultDiscountPerKg ?? 0))
+    setOpeningBalance(String(h.openingBalance ?? 0))
+    setOpeningBalanceNote('')
     setPortalUsername(h.portalUsername || '')
     setPortalPassword('')
     setNotes(h.notes || '')
     setError('')
     setFormOpen(true)
+  }
+
+  const openOpeningBalanceModal = async (h: Hotel) => {
+    setObHotel(h)
+    setObAmount(String(h.openingBalance ?? 0))
+    setObNote('')
+    setObError('')
+    setObHistory([])
+    setObLoading(true)
+    try {
+      const res = await fetch(`/api/hotels/${h.id}/opening-balance`)
+      const data = await res.json()
+      if (res.ok && data.success) {
+        setObHistory(Array.isArray(data.history) ? data.history : [])
+      }
+    } catch {
+      // Ignore fetch error; empty list fallback
+    } finally {
+      setObLoading(false)
+    }
+  }
+
+  const handleSaveOpeningBalance = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!obHotel) return
+    setObError('')
+    const amt = parseFloat(obAmount)
+    if (isNaN(amt) || amt < 0) {
+      setObError('Opening balance must be 0 or greater.')
+      return
+    }
+    setObSaving(true)
+    try {
+      const res = await fetch(`/api/hotels/${obHotel.id}/opening-balance`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          openingBalance: amt,
+          note: obNote.trim() || 'Opening balance updated by Shop Owner',
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Could not update opening balance')
+      }
+      if (data.hotel) setObHotel(data.hotel)
+      if (Array.isArray(data.history)) setObHistory(data.history)
+      setObNote('')
+      onRefresh()
+    } catch (err: any) {
+      setObError(err.message || 'Failed to update opening balance')
+    } finally {
+      setObSaving(false)
+    }
   }
 
   const handleSave = async (e: React.FormEvent) => {
@@ -88,6 +159,11 @@ export default function HotelsView({
     const discVal = parseFloat(defaultDiscountPerKg)
     if (isNaN(discVal) || discVal < 0) {
       setError('Default discount per KG must be 0 or greater.')
+      return
+    }
+    const openingVal = openingBalance.trim() === '' ? 0 : parseFloat(openingBalance)
+    if (isNaN(openingVal) || openingVal < 0) {
+      setError('Opening balance must be 0 or greater.')
       return
     }
 
@@ -104,6 +180,8 @@ export default function HotelsView({
           mobile: mobile.trim(),
           address: address.trim(),
           defaultDiscountPerKg: discVal,
+          openingBalance: openingVal,
+          openingBalanceNote: openingBalanceNote.trim() || undefined,
           portalUsername: portalUsername.trim() || undefined,
           portalPassword: portalPassword.trim() || undefined,
           notes: notes.trim() || undefined,
@@ -211,6 +289,11 @@ export default function HotelsView({
                         Login: {h.portalUsername}
                       </span>
                     )}
+                    {h.openingBalance > 0 && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                        Opening: {formatINR(h.openingBalance, 0)}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -285,6 +368,14 @@ export default function HotelsView({
               </button>
 
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => openOpeningBalanceModal(h)}
+                  className="p-2.5 sm:p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 transition"
+                  title="Opening Balance & Audit History"
+                >
+                  <History className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setViewingHotel(h)}
@@ -419,6 +510,36 @@ export default function HotelsView({
                 </p>
               </div>
 
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+                <label className="block font-black text-amber-900 uppercase tracking-wider">
+                  Previous / Opening Balance (₹)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 font-black text-amber-700">₹</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={openingBalance}
+                    onChange={(e) => setOpeningBalance(e.target.value)}
+                    placeholder="0"
+                    className="w-full pl-7 pr-4 py-2 bg-white rounded-xl border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-600 font-black text-base text-[#0b192c]"
+                  />
+                </div>
+                {editingHotel && parseFloat(openingBalance || '0') !== (editingHotel.openingBalance ?? 0) && (
+                  <input
+                    type="text"
+                    value={openingBalanceNote}
+                    onChange={(e) => setOpeningBalanceNote(e.target.value)}
+                    placeholder="Reason for opening balance change (recorded in audit log)"
+                    className="w-full px-3 py-2 bg-white rounded-xl border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-600 text-xs font-medium text-slate-800"
+                  />
+                )}
+                <p className="text-[11px] text-amber-900/80">
+                  Defaults to ₹0 for new hotels. Outstanding Balance = Opening Balance + New Bills - Approved Payments.
+                </p>
+              </div>
+
               <div>
                 <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Address
@@ -520,10 +641,14 @@ export default function HotelsView({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div className="p-3 rounded-2xl bg-red-50 border border-red-200">
                 <span className="text-red-600 font-bold block">Default Discount</span>
                 <strong className="text-lg font-black text-red-700">₹{viewingHotel.defaultDiscountPerKg}/KG</strong>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200">
+                <span className="text-amber-800 font-bold block">Opening Bal</span>
+                <strong className="text-lg font-black text-amber-900">{formatINR(viewingHotel.openingBalance, 0)}</strong>
               </div>
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
                 <span className="text-slate-500 font-bold block">Total Sales</span>
@@ -596,6 +721,117 @@ export default function HotelsView({
 
             <div className="text-[11px] text-slate-400">
               Total payment entries recorded: {viewingHotelPayments.length}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Opening Balance Edit & Audit History Modal */}
+      {obHotel && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-black text-[#0b192c] text-lg flex items-center gap-2">
+                  <WalletCards className="w-5 h-5 text-amber-600" />
+                  Opening Balance &amp; Audit History
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">{obHotel.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setObHotel(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-3 gap-2 text-center text-xs">
+              <div>
+                <span className="text-slate-500 block">Opening</span>
+                <strong className="text-amber-800 font-black">{formatINR(obHotel.openingBalance)}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">+ New Bills</span>
+                <strong className="text-[#0b192c] font-black">{formatINR(obHotel.totalSales)}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">- Approved Paid</span>
+                <strong className="text-emerald-700 font-black">{formatINR(obHotel.totalPaid)}</strong>
+              </div>
+            </div>
+
+            {obError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{obError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveOpeningBalance} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Updated Opening Balance (₹)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={obAmount}
+                  onChange={(e) => setObAmount(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0b192c] font-black text-base text-[#0b192c]"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Audit Note / Reason
+                </label>
+                <input
+                  type="text"
+                  value={obNote}
+                  onChange={(e) => setObNote(e.target.value)}
+                  placeholder="e.g. Verified old ledger balance before software launch"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0b192c] font-medium text-slate-900"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={obSaving}
+                className="w-full py-2.5 rounded-xl bg-[#0b192c] hover:bg-[#132f57] text-white font-bold shadow-sm disabled:opacity-50"
+              >
+                {obSaving ? 'Updating...' : 'Update Opening Balance & Log Audit'}
+              </button>
+            </form>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-amber-600" />
+                Audit History ({obHistory.length})
+              </div>
+              {obLoading ? (
+                <p className="text-xs text-slate-400 py-3">Loading audit history...</p>
+              ) : obHistory.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">No opening balance changes recorded yet.</p>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-2xl text-xs">
+                  {obHistory.map((item) => (
+                    <div key={item.id} className="p-3 flex items-center justify-between gap-2 bg-white">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#0b192c]">
+                          {formatINR(item.previousBalance)} → {formatINR(item.newBalance)}
+                        </div>
+                        {item.note && (
+                          <div className="text-[11px] text-slate-600 mt-0.5">{item.note}</div>
+                        )}
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          By {item.updatedByName} • {formatDateTimeIST(item.createdAt)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -685,13 +685,21 @@ export default function DashboardView({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#0b192c] truncate">{hb.hotelName}</div>
-                  <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                     <span className="inline-flex items-center gap-0.5 text-red-700 font-bold">
                       <Tag className="w-3 h-3" />
                       ₹{hb.defaultDiscountPerKg}/KG
                     </span>
                     <span>•</span>
                     <span>{hb.totalBills} bills</span>
+                    {hb.openingBalance > 0 && (
+                      <>
+                        <span>•</span>
+                        <span className="text-amber-700 font-semibold">
+                          Opening: {formatINR(hb.openingBalance, 0)}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">

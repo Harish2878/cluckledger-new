@@ -234,6 +234,13 @@ export default function App() {
                 fetchAllData({ silent: true })
               }
             )
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'hotel_opening_balance_history' },
+              () => {
+                fetchAllData({ silent: true })
+              }
+            )
             .subscribe()
         } catch (err) {
           console.warn('Supabase Realtime subscription error:', err)

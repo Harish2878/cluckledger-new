@@ -13,6 +13,7 @@ import {
   HotelBalanceSummary,
   HotelPortalSummary,
   HotelReportRow,
+  OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
@@ -131,9 +132,21 @@ function initSchema(db: DatabaseSync) {
       mobile TEXT NOT NULL,
       address TEXT NOT NULL DEFAULT '',
       default_discount_paise INTEGER NOT NULL DEFAULT 0,
+      opening_balance_paise INTEGER NOT NULL DEFAULT 0,
       notes TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS hotel_opening_balance_history (
+      id TEXT PRIMARY KEY,
+      hotel_id TEXT NOT NULL,
+      previous_balance_paise INTEGER NOT NULL,
+      new_balance_paise INTEGER NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      updated_by_id TEXT,
+      updated_by_name TEXT NOT NULL DEFAULT 'Shop Owner',
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS bill_sequence (
@@ -255,6 +268,13 @@ function initSchema(db: DatabaseSync) {
   ensurePayCol('approved_by_name', 'TEXT')
   ensurePayCol('rejection_reason', 'TEXT')
   db.exec('CREATE INDEX IF NOT EXISTS idx_payments_approval ON payments(approval_status);')
+
+  // Safe migration for opening_balance_paise on hotels table
+  const hotelCols = db.prepare('PRAGMA table_info(hotels)').all() as { name: string }[]
+  if (!hotelCols.some((c) => c.name === 'opening_balance_paise')) {
+    db.exec('ALTER TABLE hotels ADD COLUMN opening_balance_paise INTEGER NOT NULL DEFAULT 0;')
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_opening_balance_history_hotel ON hotel_opening_balance_history(hotel_id, created_at);')
 }
 
 function seedInitialData(db: DatabaseSync) {
@@ -528,10 +548,12 @@ export function listHotels(search?: string): Hotel[] {
     const payAgg = payAggStmt.get(r.id) as any
     const pu = portalUserStmt.get(r.id) as { username: string } | undefined
 
+    const openingBalancePaise = Math.max(0, Number(r.opening_balance_paise || 0))
     const totalSalesPaise = Number(billAgg?.total_sales_paise || 0)
     const confirmedPaidPaise = Number(payAgg?.confirmed_paid_paise || 0)
-    const outstandingPaise = Math.max(0, totalSalesPaise - confirmedPaidPaise)
-    const advanceCreditPaise = Math.max(0, confirmedPaidPaise - totalSalesPaise)
+    const totalObligationPaise = openingBalancePaise + totalSalesPaise
+    const outstandingPaise = Math.max(0, totalObligationPaise - confirmedPaidPaise)
+    const advanceCreditPaise = Math.max(0, confirmedPaidPaise - totalObligationPaise)
 
     return {
       id: r.id,
@@ -540,6 +562,7 @@ export function listHotels(search?: string): Hotel[] {
       mobile: r.mobile,
       address: r.address,
       defaultDiscountPerKg: paiseToRupees(r.default_discount_paise),
+      openingBalance: paiseToRupees(openingBalancePaise),
       portalUsername: pu?.username || null,
       notes: r.notes || undefined,
       createdAt: r.created_at,
@@ -641,20 +664,24 @@ export function createHotel(input: {
   mobile: string
   address: string
   defaultDiscountPerKg: number
+  openingBalance?: number
   portalUsername?: string
   portalPassword?: string
   notes?: string
+  updatedById?: string
+  updatedByName?: string
 }): Hotel {
   const db = getConnection()
   const id = `hotel_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
   const now = new Date().toISOString()
   const discPaise = Math.max(0, rupeesToPaise(Number(input.defaultDiscountPerKg) || 0))
+  const openingPaise = Math.max(0, rupeesToPaise(Number(input.openingBalance) || 0))
 
   db.exec('BEGIN IMMEDIATE;')
   try {
     db.prepare(`
-      INSERT INTO hotels (id, name, owner_name, mobile, address, default_discount_paise, notes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO hotels (id, name, owner_name, mobile, address, default_discount_paise, opening_balance_paise, notes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       input.name.trim(),
@@ -662,10 +689,28 @@ export function createHotel(input: {
       input.mobile.trim(),
       (input.address || '').trim(),
       discPaise,
+      openingPaise,
       input.notes?.trim() || null,
       now,
       now
     )
+
+    if (openingPaise > 0) {
+      const histId = `obh_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+      db.prepare(`
+        INSERT INTO hotel_opening_balance_history
+          (id, hotel_id, previous_balance_paise, new_balance_paise, note, updated_by_id, updated_by_name, created_at)
+        VALUES (?, ?, 0, ?, ?, ?, ?, ?)
+      `).run(
+        histId,
+        id,
+        openingPaise,
+        'Initial opening balance on hotel registration',
+        input.updatedById || null,
+        input.updatedByName || 'Shop Owner',
+        now
+      )
+    }
 
     if (input.portalUsername && input.portalUsername.trim()) {
       upsertHotelLoginAccount(db, id, input.name.trim(), input.portalUsername, input.portalPassword)
@@ -687,9 +732,13 @@ export function updateHotel(
     mobile: string
     address: string
     defaultDiscountPerKg: number
+    openingBalance: number
+    openingBalanceNote: string
     portalUsername: string
     portalPassword: string
     notes: string
+    updatedById: string
+    updatedByName: string
   }>
 ): Hotel | null {
   const db = getConnection()
@@ -702,12 +751,17 @@ export function updateHotel(
     updates.defaultDiscountPerKg !== undefined
       ? Math.max(0, rupeesToPaise(Number(updates.defaultDiscountPerKg) || 0))
       : existing.default_discount_paise
+  const existingOpeningPaise = Math.max(0, Number(existing.opening_balance_paise || 0))
+  const nextOpeningPaise =
+    updates.openingBalance !== undefined
+      ? Math.max(0, rupeesToPaise(Number(updates.openingBalance) || 0))
+      : existingOpeningPaise
 
   db.exec('BEGIN IMMEDIATE;')
   try {
     db.prepare(`
       UPDATE hotels
-      SET name = ?, owner_name = ?, mobile = ?, address = ?, default_discount_paise = ?, notes = ?, updated_at = ?
+      SET name = ?, owner_name = ?, mobile = ?, address = ?, default_discount_paise = ?, opening_balance_paise = ?, notes = ?, updated_at = ?
       WHERE id = ?
     `).run(
       nextName,
@@ -715,10 +769,29 @@ export function updateHotel(
       updates.mobile !== undefined ? updates.mobile.trim() : existing.mobile,
       updates.address !== undefined ? updates.address.trim() : existing.address,
       discPaise,
+      nextOpeningPaise,
       updates.notes !== undefined ? updates.notes.trim() || null : existing.notes,
       now,
       id
     )
+
+    if (nextOpeningPaise !== existingOpeningPaise) {
+      const histId = `obh_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+      db.prepare(`
+        INSERT INTO hotel_opening_balance_history
+          (id, hotel_id, previous_balance_paise, new_balance_paise, note, updated_by_id, updated_by_name, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        histId,
+        id,
+        existingOpeningPaise,
+        nextOpeningPaise,
+        (updates.openingBalanceNote || 'Opening balance updated by Shop Owner').trim(),
+        updates.updatedById || null,
+        updates.updatedByName || 'Shop Owner',
+        now
+      )
+    }
 
     if (updates.portalUsername !== undefined && updates.portalUsername.trim()) {
       upsertHotelLoginAccount(db, id, nextName, updates.portalUsername, updates.portalPassword)
@@ -736,6 +809,40 @@ export function updateHotel(
     db.exec('ROLLBACK;')
     throw err
   }
+}
+
+export function getHotelOpeningBalanceHistory(hotelId: string): OpeningBalanceHistoryItem[] {
+  const db = getConnection()
+  const rows = db
+    .prepare(
+      'SELECT * FROM hotel_opening_balance_history WHERE hotel_id = ? ORDER BY created_at DESC LIMIT 50'
+    )
+    .all(hotelId) as any[]
+  return rows.map((r) => ({
+    id: r.id,
+    hotelId: r.hotel_id,
+    previousBalance: paiseToRupees(Number(r.previous_balance_paise || 0)),
+    newBalance: paiseToRupees(Number(r.new_balance_paise || 0)),
+    note: r.note || '',
+    updatedById: r.updated_by_id || null,
+    updatedByName: r.updated_by_name || 'Shop Owner',
+    createdAt: r.created_at,
+  }))
+}
+
+export function updateHotelOpeningBalance(
+  hotelId: string,
+  newOpeningBalance: number,
+  note: string,
+  updatedById?: string | null,
+  updatedByName = 'Shop Owner'
+): Hotel | null {
+  return updateHotel(hotelId, {
+    openingBalance: newOpeningBalance,
+    openingBalanceNote: note || 'Opening balance adjusted',
+    updatedById: updatedById || undefined,
+    updatedByName,
+  })
 }
 
 export function deleteHotel(id: string): { deleted: boolean; error?: string } {
@@ -1347,6 +1454,7 @@ export function getDashboardSummary(): DashboardSummary {
       ownerName: h.ownerName,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       totalBills: h.totalBills,
       totalSales: h.totalSales,
       totalPaid: h.totalPaid,
@@ -1420,6 +1528,7 @@ export function getReportData(
       hotelName: h.name,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       ordersCount: 0,
       totalKg: 0,
       originalAmount: 0,
@@ -1438,6 +1547,7 @@ export function getReportData(
         hotelName: b.hotelName,
         mobile: b.hotelMobile,
         defaultDiscountPerKg: b.hotelDefaultDiscountSnapshot,
+        openingBalance: 0,
         ordersCount: 0,
         totalKg: 0,
         originalAmount: 0,
@@ -1465,6 +1575,7 @@ export function getReportData(
       ownerName: h.ownerName,
       mobile: h.mobile,
       defaultDiscountPerKg: h.defaultDiscountPerKg,
+      openingBalance: h.openingBalance,
       totalBills: h.totalBills,
       totalSales: h.totalSales,
       totalPaid: h.totalPaid,
@@ -1517,6 +1628,7 @@ export function getHotelPortalSummary(hotelId: string): HotelPortalSummary | nul
     hotel,
     dailyRate: getDailyRate(),
     totalBills: bills.length,
+    openingBalance: hotel.openingBalance,
     totalOriginalAmount,
     totalDiscountsSaved,
     totalBilledAmount,

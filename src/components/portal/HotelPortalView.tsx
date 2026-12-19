@@ -251,7 +251,12 @@ export default function HotelPortalView({
           >
             {formatINR(hotelSummary.totalPendingBalance)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-[11px] text-slate-500 mt-0.5 space-y-0.5">
+            {hotelSummary.openingBalance > 0 && (
+              <div className="text-amber-800 font-semibold">
+                Opening: {formatINR(hotelSummary.openingBalance)} + Bills: {formatINR(hotelSummary.totalBilledAmount)} - Paid: {formatINR(hotelSummary.totalPaidAmount)}
+              </div>
+            )}
             {hotelSummary.pendingApprovalCount > 0 ? (
               <span className="text-amber-700 font-semibold">
                 {formatINR(hotelSummary.pendingApprovalAmount)} awaiting approval

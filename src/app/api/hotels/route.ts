@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
 import { createHotel, getHotelById, listHotels } from '@/lib/db'
+import { broadcastPaymentUpdate } from '@/lib/rate-bus'
 
 export async function GET(req: NextRequest) {
   const user = await requireAuth(req)
@@ -36,6 +37,7 @@ export async function POST(req: NextRequest) {
     const name = String(body.name || '').trim()
     const mobile = String(body.mobile || '').trim()
     const defaultDiscountPerKg = Number(body.defaultDiscountPerKg ?? 0)
+    const openingBalance = Number(body.openingBalance ?? 0)
 
     if (name.length < 2) {
       return NextResponse.json({ error: 'Hotel Name must be at least 2 characters.' }, { status: 400 })
@@ -46,6 +48,9 @@ export async function POST(req: NextRequest) {
     if (!Number.isFinite(defaultDiscountPerKg) || defaultDiscountPerKg < 0) {
       return NextResponse.json({ error: 'Default Discount per KG cannot be negative.' }, { status: 400 })
     }
+    if (!Number.isFinite(openingBalance) || openingBalance < 0) {
+      return NextResponse.json({ error: 'Opening Balance cannot be negative.' }, { status: 400 })
+    }
 
     const hotel = await createHotel({
       name,
@@ -53,9 +58,18 @@ export async function POST(req: NextRequest) {
       mobile,
       address: String(body.address || ''),
       defaultDiscountPerKg,
+      openingBalance,
       portalUsername: body.portalUsername ? String(body.portalUsername) : undefined,
       portalPassword: body.portalPassword ? String(body.portalPassword) : undefined,
       notes: body.notes ? String(body.notes) : undefined,
+      updatedById: user.id,
+      updatedByName: user.fullName,
+    })
+
+    broadcastPaymentUpdate({
+      type: 'opening_balance_updated',
+      hotelId: hotel.id,
+      updatedAt: new Date().toISOString(),
     })
 
     return NextResponse.json({ success: true, hotel }, { status: 201 })

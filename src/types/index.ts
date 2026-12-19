@@ -23,6 +23,7 @@ export interface Hotel {
   mobile: string
   address: string
   defaultDiscountPerKg: number
+  openingBalance: number
   portalUsername?: string | null
   notes?: string
   createdAt: string
@@ -105,6 +106,7 @@ export interface HotelBalanceSummary {
   ownerName: string
   mobile: string
   defaultDiscountPerKg: number
+  openingBalance: number
   totalBills: number
   totalSales: number
   totalPaid: number
@@ -127,6 +129,17 @@ export interface DailyRateHistoryItem {
   previousRatePerKg: number | null
   updatedByName: string
   updatedAt: string
+}
+
+export interface OpeningBalanceHistoryItem {
+  id: string
+  hotelId: string
+  previousBalance: number
+  newBalance: number
+  note: string
+  updatedById?: string | null
+  updatedByName: string
+  createdAt: string
 }
 
 export interface DashboardSummary {
@@ -154,6 +167,7 @@ export interface HotelPortalSummary {
   hotel: Hotel
   dailyRate: DailyRateInfo
   totalBills: number
+  openingBalance: number
   totalOriginalAmount: number
   totalDiscountsSaved: number
   totalBilledAmount: number
@@ -173,6 +187,7 @@ export interface HotelReportRow {
   hotelName: string
   mobile: string
   defaultDiscountPerKg: number
+  openingBalance: number
   ordersCount: number
   totalKg: number
   originalAmount: number
