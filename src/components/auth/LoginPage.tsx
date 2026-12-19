@@ -84,7 +84,11 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
         throw new Error(data.error || 'Could not locate account')
       }
       setGeneratedDemoCode(data.resetCode || '')
-      setSuccessMsg(`Verification code sent for ${data.maskedEmail}. Enter code below to reset password.`)
+      setSuccessMsg(
+        data.resetCode
+          ? `Verification code sent for ${data.maskedEmail}. Enter code below to reset password.`
+          : data.message || `Password recovery code sent to ${data.maskedEmail} via Supabase Auth.`
+      )
       setMode('reset')
     } catch (err: any) {
       setError(err.message || 'Could not initiate password reset')
@@ -439,10 +443,10 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     <input
                       type={showNewPassword ? 'text' : 'password'}
                       required
-                      minLength={4}
+                      minLength={6}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Minimum 4 characters"
+                      placeholder="Minimum 6 characters"
                       className="w-full px-3.5 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0b192c]"
                     />
                     <button

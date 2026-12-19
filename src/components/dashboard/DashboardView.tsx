@@ -109,8 +109,10 @@ export default function DashboardView({
   }
 
   useEffect(() => {
-    if (activeRate) {
+    if (activeRate && activeRate.ratePerKg > 0) {
       setRateInput(String(activeRate.ratePerKg))
+    } else if (activeRate) {
+      setRateInput('')
     }
   }, [activeRate?.ratePerKg])
 
@@ -147,7 +149,7 @@ export default function DashboardView({
     )
   }
 
-  const baseRateNum = activeRate?.ratePerKg ?? 280
+  const baseRateNum = activeRate?.ratePerKg ?? 0
   const activeShopName = user.shopName || DEFAULT_SHOP_NAME
   const activeShopAddress = user.shopAddress || DEFAULT_SHOP_ADDRESS
   const activeShopContact = user.shopContact || DEFAULT_SHOP_CONTACT
@@ -358,7 +360,13 @@ export default function DashboardView({
                 Today Paper Rate:
               </h3>
               <div className="text-3xl font-black text-[#0b192c]">
-                {formatINR(baseRateNum)} <span className="text-sm font-bold text-slate-500">/ KG</span>
+                {baseRateNum > 0 ? (
+                  <>
+                    {formatINR(baseRateNum)} <span className="text-sm font-bold text-slate-500">/ KG</span>
+                  </>
+                ) : (
+                  <span className="text-lg font-bold text-slate-400">Not Set Yet</span>
+                )}
               </div>
               {activeRate?.updatedAt && (
                 <span className="text-xs text-slate-500 font-medium">
@@ -380,7 +388,7 @@ export default function DashboardView({
                 required
                 value={rateInput}
                 onChange={(e) => setRateInput(e.target.value)}
-                placeholder="280.00"
+                placeholder="Enter rate"
                 className="w-36 sm:w-40 pl-8 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-black text-sm text-[#0b192c] focus:outline-none focus:ring-2 focus:ring-[#0b192c]"
               />
               <span className="absolute right-3 top-3 text-[11px] font-bold text-slate-400">/KG</span>
@@ -425,7 +433,7 @@ export default function DashboardView({
         )}
 
         {/* Live Hotel-Wise Calculated Final Rate Preview Strip */}
-        {summary.hotelBalances.length > 0 && (
+        {baseRateNum > 0 && summary.hotelBalances.length > 0 && (
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
             <span className="text-[11px] font-bold uppercase text-slate-400 mr-1">
               Live Hotel Final Rates:

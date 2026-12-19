@@ -1,0 +1,1697 @@
+import crypto from 'node:crypto'
+import { createClient } from '@supabase/supabase-js'
+import { NextRequest, NextResponse } from 'next/server'
+import { createSupabaseRouteAuthClient, getSupabaseAdmin } from './supabase'
+import {
+  Bill,
+  BillItem,
+  DailyRateHistoryItem,
+  DailyRateInfo,
+  DashboardSummary,
+  Hotel,
+  HotelPortalSummary,
+  HotelReportRow,
+  PaymentApprovalStatus,
+  PaymentMode,
+  PaymentRecord,
+  PaymentStatus,
+  ReportData,
+  User,
+  UserRole,
+} from '@/types'
+import {
+  calculateBillItem,
+  derivePaymentStatus,
+  getISTDate,
+  gramsToKg,
+  kgToGrams,
+  paiseToRupees,
+  rupeesToPaise,
+} from './calculations'
+import { broadcastDailyRate, broadcastPaymentUpdate } from './rate-bus'
+import {
+  DEFAULT_SHOP_ADDRESS,
+  DEFAULT_SHOP_CONTACT,
+  DEFAULT_SHOP_NAME,
+} from './branding'
+
+function mustData<T>(res: { data: T; error: { message: string } | null }, context: string): T {
+  if (res.error) {
+    throw new Error(`[Supabase:${context}] ${res.error.message}`)
+  }
+  return res.data
+}
+
+function mustOk(res: { error: { message: string } | null }, context: string): void {
+  if (res.error) {
+    throw new Error(`[Supabase:${context}] ${res.error.message}`)
+  }
+}
+
+function sanitizePostgrestPattern(val: string): string {
+  return val.replace(/[%_,()]/g, ' ').trim()
+}
+
+// ----------------------------------------------------------------------------
+// Bootstrap Seed & Auth Account Linking
+// ----------------------------------------------------------------------------
+let seedDone = false
+let inFlightSeed: Promise<void> | null = null
+
+async function findAuthUserIdByEmail(email: string): Promise<string | null> {
+  const sb = getSupabaseAdmin()
+  let page = 1
+  const cleanEmail = email.trim().toLowerCase()
+  while (true) {
+    const { data, error } = await sb.auth.admin.listUsers({ page, perPage: 200 })
+    if (error || !data) return null
+    const found = data.users.find((u) => (u.email || '').toLowerCase() === cleanEmail)
+    if (found) return found.id
+    if (data.users.length < 200) return null
+    page += 1
+  }
+}
+
+async function provisionAuthUser(params: {
+  profileId: string
+  username: string
+  email: string
+  role: UserRole
+  hotelId: string | null
+  passwordPlain: string
+}): Promise<string> {
+  const sb = getSupabaseAdmin()
+  const existingUid = await findAuthUserIdByEmail(params.email)
+  if (existingUid) {
+    const { error: updErr } = await sb.auth.admin.updateUserById(existingUid, {
+      password: params.passwordPlain,
+      email_confirm: true,
+      user_metadata: {
+        app_user_id: params.profileId,
+        username: params.username,
+        role: params.role,
+        hotel_id: params.hotelId,
+      },
+    })
+    if (updErr) {
+      throw new Error(updErr.message)
+    }
+    return existingUid
+  }
+
+  const { data, error } = await sb.auth.admin.createUser({
+    email: params.email,
+    password: params.passwordPlain,
+    email_confirm: true,
+    user_metadata: {
+      app_user_id: params.profileId,
+      username: params.username,
+      role: params.role,
+      hotel_id: params.hotelId,
+    },
+  })
+  if (error || !data.user) {
+    throw new Error(error?.message || 'Failed to provision Supabase Auth account')
+  }
+  return data.user.id
+}
+
+function createEphemeralAuthClient() {
+  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '').trim()
+  const pubKey = (
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ''
+  ).trim()
+  return createClient(url, pubKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+}
+
+export async function ensureSupabaseSeeded(): Promise<void> {
+  if (seedDone) return
+  if (inFlightSeed) return inFlightSeed
+
+  inFlightSeed = (async () => {
+    const sb = getSupabaseAdmin()
+    const now = new Date().toISOString()
+
+    // 1. Ensure initial Shop Owner profile exists & is linked to Supabase Auth
+    const { data: owners, error: ownerErr } = await sb
+      .from('users')
+      .select('id, auth_user_id, email, username, role, hotel_id')
+      .eq('role', 'owner')
+      .limit(1)
+
+    if (ownerErr) {
+      throw new Error(`Supabase tables not initialized: ${ownerErr.message}`)
+    }
+
+    if (!owners || owners.length === 0) {
+      const initialAdminPass = process.env.INITIAL_ADMIN_PASSWORD || 'admin123'
+      const authUid = await provisionAuthUser({
+        profileId: 'user_owner_1',
+        username: 'admin',
+        email: 'admin@chickenshop.in',
+        role: 'owner',
+        hotelId: null,
+        passwordPlain: initialAdminPass,
+      })
+
+      mustOk(
+        await sb.from('users').upsert(
+          {
+            id: 'user_owner_1',
+            auth_user_id: authUid,
+            username: 'admin',
+            email: 'admin@chickenshop.in',
+            full_name: 'Shop Owner',
+            role: 'owner',
+            hotel_id: null,
+            shop_name: DEFAULT_SHOP_NAME,
+            shop_contact: DEFAULT_SHOP_CONTACT,
+            shop_address: DEFAULT_SHOP_ADDRESS,
+            created_at: now,
+            updated_at: now,
+          },
+          { onConflict: 'id' }
+        ),
+        'seedOwner'
+      )
+    }
+
+    // 2. Ensure monotonic bill_sequence exists (daily_rates is NOT seeded with a fixed value)
+    const { data: seq } = await sb.from('bill_sequence').select('id').eq('id', 1).maybeSingle()
+    if (!seq) {
+      await sb.from('bill_sequence').insert({ id: 1, last_seq: 1000 })
+    }
+
+    seedDone = true
+  })().finally(() => {
+    inFlightSeed = null
+  })
+
+  return inFlightSeed
+}
+
+// ----------------------------------------------------------------------------
+// Users & Supabase Auth
+// ----------------------------------------------------------------------------
+async function mapUserRow(row: any): Promise<User> {
+  const sb = getSupabaseAdmin()
+  let hotelName: string | null = null
+  if (row.hotel_id) {
+    const { data: h } = await sb.from('hotels').select('name').eq('id', row.hotel_id).maybeSingle()
+    hotelName = h?.name || row.full_name
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role === 'hotel' ? 'hotel' : 'owner',
+    hotelId: row.hotel_id || null,
+    hotelName,
+    shopName: row.shop_name,
+    shopContact: row.shop_contact,
+    shopAddress: row.shop_address,
+  }
+}
+
+async function findProfileByIdentifier(usernameOrEmail: string): Promise<any | null> {
+  const sb = getSupabaseAdmin()
+  const clean = usernameOrEmail.trim().toLowerCase()
+  const byUsername = await sb.from('users').select('*').ilike('username', clean).maybeSingle()
+  if (byUsername.error) throw new Error(byUsername.error.message)
+  if (byUsername.data) return byUsername.data
+
+  const byEmail = await sb.from('users').select('*').ilike('email', clean).maybeSingle()
+  if (byEmail.error) throw new Error(byEmail.error.message)
+  return byEmail.data || null
+}
+
+export async function supabaseAuthenticateUser(
+  usernameOrEmail: string,
+  password: string,
+  req?: NextRequest
+): Promise<{ user: User | null; applyCookies?: <T extends NextResponse>(res: T) => T }> {
+  await ensureSupabaseSeeded()
+  const profile = await findProfileByIdentifier(usernameOrEmail)
+  if (!profile || !profile.auth_user_id) {
+    return { user: null }
+  }
+
+  // Authenticate strictly through Supabase Auth (no legacy password_hash verification)
+  if (req) {
+    const { supabase, applyCookies } = createSupabaseRouteAuthClient(req)
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: profile.email,
+      password,
+    })
+    if (error || !data.user) {
+      return { user: null }
+    }
+    return { user: await mapUserRow(profile), applyCookies }
+  }
+
+  const client = createEphemeralAuthClient()
+  const { data, error } = await client.auth.signInWithPassword({
+    email: profile.email,
+    password,
+  })
+  if (error || !data.user) {
+    return { user: null }
+  }
+  return { user: await mapUserRow(profile) }
+}
+
+export async function supabaseGetUserById(userId: string): Promise<User | null> {
+  const sb = getSupabaseAdmin()
+  const { data: row, error } = await sb.from('users').select('*').eq('id', userId).maybeSingle()
+  if (error || !row) return null
+  return mapUserRow(row)
+}
+
+export async function supabaseGetUserByAuthUid(authUid: string, email?: string | null): Promise<User | null> {
+  const sb = getSupabaseAdmin()
+  const { data: byUid } = await sb.from('users').select('*').eq('auth_user_id', authUid).maybeSingle()
+  if (byUid) return mapUserRow(byUid)
+
+  if (email) {
+    const { data: byEmail } = await sb.from('users').select('*').ilike('email', email.trim()).maybeSingle()
+    if (byEmail) {
+      await sb.from('users').update({ auth_user_id: authUid }).eq('id', byEmail.id)
+      return mapUserRow(byEmail)
+    }
+  }
+  return null
+}
+
+export async function supabaseInitiatePasswordReset(
+  usernameOrEmail: string,
+  req?: NextRequest
+): Promise<{
+  found: boolean
+  code?: string
+  maskedEmail?: string
+}> {
+  await ensureSupabaseSeeded()
+  const profile = await findProfileByIdentifier(usernameOrEmail)
+  if (!profile) return { found: false }
+
+  const authClient = req ? createSupabaseRouteAuthClient(req).supabase : createEphemeralAuthClient()
+  const { error } = await authClient.auth.resetPasswordForEmail(profile.email)
+  if (error) {
+    throw new Error(error.message)
+  }
+
+  const [local, domain] = String(profile.email || 'user@chickenshop.in').split('@')
+  const maskedEmail = `${local.slice(0, 2)}***@${domain || 'chickenshop.in'}`
+  return { found: true, maskedEmail }
+}
+
+export async function supabaseCompletePasswordReset(
+  usernameOrEmail: string,
+  resetCode: string,
+  newPassword: string,
+  req?: NextRequest
+): Promise<{ success: boolean; error?: string }> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const profile = await findProfileByIdentifier(usernameOrEmail)
+
+  if (!profile || !profile.auth_user_id) {
+    return { success: false, error: 'Account not found.' }
+  }
+  if (newPassword.length < 6) {
+    return { success: false, error: 'New password must be at least 6 characters.' }
+  }
+
+  const authClient = req ? createSupabaseRouteAuthClient(req).supabase : createEphemeralAuthClient()
+  const { data, error } = await authClient.auth.verifyOtp({
+    email: profile.email,
+    token: resetCode.trim(),
+    type: 'recovery',
+  })
+  if (error || !data.user) {
+    return { success: false, error: error?.message || 'Invalid or expired Supabase recovery code.' }
+  }
+
+  const { error: updErr } = await sb.auth.admin.updateUserById(profile.auth_user_id, {
+    password: newPassword,
+  })
+  if (updErr) {
+    return { success: false, error: updErr.message }
+  }
+
+  return { success: true }
+}
+
+// ----------------------------------------------------------------------------
+// Shop Profile & Settings
+// ----------------------------------------------------------------------------
+export async function supabaseGetShopProfile(): Promise<{
+  shopName: string
+  shopContact: string
+  shopAddress: string
+}> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const { data: owner } = await sb
+    .from('users')
+    .select('shop_name, shop_contact, shop_address')
+    .eq('role', 'owner')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle()
+
+  return {
+    shopName: owner?.shop_name || DEFAULT_SHOP_NAME,
+    shopContact: owner?.shop_contact || DEFAULT_SHOP_CONTACT,
+    shopAddress: owner?.shop_address || DEFAULT_SHOP_ADDRESS,
+  }
+}
+
+export async function supabaseUpdateShopSettings(
+  userId: string,
+  settings: { shopName: string; shopContact: string; shopAddress: string }
+): Promise<User> {
+  const sb = getSupabaseAdmin()
+  const nextName = settings.shopName.trim() || DEFAULT_SHOP_NAME
+  const nextContact = settings.shopContact.trim() || DEFAULT_SHOP_CONTACT
+  const nextAddress = settings.shopAddress.trim() || DEFAULT_SHOP_ADDRESS
+  const now = new Date().toISOString()
+
+  // Update unified shop branding across owner and all hotel portal accounts
+  mustOk(
+    await sb
+      .from('users')
+      .update({
+        shop_name: nextName,
+        shop_contact: nextContact,
+        shop_address: nextAddress,
+        updated_at: now,
+      })
+      .neq('id', ''),
+    'updateShopSettings'
+  )
+
+  const updated = await supabaseGetUserById(userId)
+  if (!updated) throw new Error('User not found')
+
+  broadcastPaymentUpdate({
+    type: 'shop_updated',
+    hotelId: '*',
+    updatedAt: now,
+  })
+
+  return updated
+}
+
+// ----------------------------------------------------------------------------
+// Hotels & Portal Accounts
+// ----------------------------------------------------------------------------
+export async function supabaseListHotels(search?: string): Promise<Hotel[]> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+
+  let q = sb.from('hotels').select('*').order('created_at', { ascending: false })
+  if (search && search.trim()) {
+    const s = `%${sanitizePostgrestPattern(search)}%`
+    if (s !== '%%') {
+      q = q.or(`name.ilike.${s},owner_name.ilike.${s},mobile.ilike.${s}`)
+    }
+  }
+
+  const rows = mustData(await q, 'listHotels') || []
+  const hotelIds = rows.map((r) => r.id)
+  if (hotelIds.length === 0) return []
+
+  const portalUsers =
+    mustData(
+      await sb.from('users').select('id, username, hotel_id').eq('role', 'hotel').in('hotel_id', hotelIds),
+      'listHotels.users'
+    ) || []
+  const userMap = new Map<string, string>()
+  portalUsers.forEach((u) => {
+    if (u.hotel_id) userMap.set(u.hotel_id, u.username)
+  })
+
+  const bills =
+    mustData(
+      await sb.from('bills').select('hotel_id, final_payable_paise, total_discount_paise').in('hotel_id', hotelIds),
+      'listHotels.bills'
+    ) || []
+  const billAggMap = new Map<string, { count: number; sales: number; discount: number }>()
+  bills.forEach((b) => {
+    const cur = billAggMap.get(b.hotel_id) || { count: 0, sales: 0, discount: 0 }
+    cur.count += 1
+    cur.sales += Number(b.final_payable_paise || 0)
+    cur.discount += Number(b.total_discount_paise || 0)
+    billAggMap.set(b.hotel_id, cur)
+  })
+
+  const payments =
+    mustData(
+      await sb
+        .from('payments')
+        .select('hotel_id, amount_paise, approval_status, submitted_by_role, bill_id, notes')
+        .in('hotel_id', hotelIds),
+      'listHotels.payments'
+    ) || []
+
+  const payAggMap = new Map<
+    string,
+    { confirmedPaid: number; advancePaid: number; pendingAmount: number; pendingCount: number }
+  >()
+  payments.forEach((p) => {
+    const cur = payAggMap.get(p.hotel_id) || {
+      confirmedPaid: 0,
+      advancePaid: 0,
+      pendingAmount: 0,
+      pendingCount: 0,
+    }
+    const amt = Number(p.amount_paise || 0)
+    if (p.approval_status === 'Approved') {
+      cur.confirmedPaid += amt
+      if (p.submitted_by_role === 'hotel' || !p.bill_id || (p.notes || '').toLowerCase().includes('advance')) {
+        cur.advancePaid += amt
+      }
+    } else if (p.approval_status === 'Pending') {
+      cur.pendingAmount += amt
+      cur.pendingCount += 1
+    }
+    payAggMap.set(p.hotel_id, cur)
+  })
+
+  return rows.map((r) => {
+    const bAgg = billAggMap.get(r.id) || { count: 0, sales: 0, discount: 0 }
+    const pAgg = payAggMap.get(r.id) || {
+      confirmedPaid: 0,
+      advancePaid: 0,
+      pendingAmount: 0,
+      pendingCount: 0,
+    }
+    const totalSalesPaise = bAgg.sales
+    const confirmedPaidPaise = pAgg.confirmedPaid
+    const outstandingPaise = Math.max(0, totalSalesPaise - confirmedPaidPaise)
+    const advanceCreditPaise = Math.max(0, confirmedPaidPaise - totalSalesPaise)
+
+    return {
+      id: r.id,
+      name: r.name,
+      ownerName: r.owner_name,
+      mobile: r.mobile,
+      address: r.address,
+      defaultDiscountPerKg: paiseToRupees(Number(r.default_discount_paise || 0)),
+      portalUsername: userMap.get(r.id) || null,
+      notes: r.notes || undefined,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      totalBills: bAgg.count,
+      totalSales: paiseToRupees(totalSalesPaise),
+      totalDiscountGiven: paiseToRupees(bAgg.discount),
+      totalPaid: paiseToRupees(confirmedPaidPaise),
+      advancePaymentTotal: paiseToRupees(pAgg.advancePaid),
+      outstandingBalance: paiseToRupees(outstandingPaise),
+      advanceCredit: paiseToRupees(advanceCreditPaise),
+      pendingApprovalAmount: paiseToRupees(pAgg.pendingAmount),
+      pendingApprovalCount: pAgg.pendingCount,
+    }
+  })
+}
+
+export async function supabaseGetHotelById(id: string): Promise<Hotel | null> {
+  const all = await supabaseListHotels()
+  return all.find((h) => h.id === id) || null
+}
+
+async function upsertHotelPortalUser(
+  hotelId: string,
+  hotelName: string,
+  portalUsername: string,
+  portalPassword?: string
+): Promise<void> {
+  const sb = getSupabaseAdmin()
+  const cleanUser = portalUsername.trim().toLowerCase()
+  if (!cleanUser) return
+  if (!/^[a-z0-9._@-]{3,40}$/.test(cleanUser)) {
+    throw new Error('Hotel username must be 3-40 characters (letters, numbers, . _ @ - only).')
+  }
+
+  const email = cleanUser.includes('@') ? cleanUser : `${cleanUser}@hotel.chickenshop.in`
+  const { data: existingHotelUser } = await sb
+    .from('users')
+    .select('id, username, email, auth_user_id')
+    .eq('hotel_id', hotelId)
+    .eq('role', 'hotel')
+    .maybeSingle()
+
+  const { data: clashUser } = await sb.from('users').select('id').ilike('username', cleanUser).maybeSingle()
+  const { data: clashEmail } = await sb.from('users').select('id').ilike('email', email).maybeSingle()
+  const clashId = clashUser?.id || clashEmail?.id
+  if (clashId && (!existingHotelUser || clashId !== existingHotelUser.id)) {
+    throw new Error(`Username "${cleanUser}" is already in use by another account.`)
+  }
+
+  const now = new Date().toISOString()
+
+  if (existingHotelUser) {
+    const nextPass = portalPassword?.trim()
+    if (nextPass) {
+      if (nextPass.length < 6) {
+        throw new Error('Hotel login password must be at least 6 characters.')
+      }
+      const authUid = await provisionAuthUser({
+        profileId: existingHotelUser.id,
+        username: cleanUser,
+        email,
+        role: 'hotel',
+        hotelId,
+        passwordPlain: nextPass,
+      })
+      mustOk(
+        await sb
+          .from('users')
+          .update({
+            auth_user_id: authUid,
+            username: cleanUser,
+            email,
+            full_name: hotelName,
+            updated_at: now,
+          })
+          .eq('id', existingHotelUser.id),
+        'updateHotelPortalUserWithPassword'
+      )
+    } else {
+      if (existingHotelUser.auth_user_id) {
+        await sb.auth.admin.updateUserById(existingHotelUser.auth_user_id, {
+          email,
+          email_confirm: true,
+          user_metadata: {
+            app_user_id: existingHotelUser.id,
+            username: cleanUser,
+            role: 'hotel',
+            hotel_id: hotelId,
+          },
+        })
+      }
+      mustOk(
+        await sb
+          .from('users')
+          .update({
+            username: cleanUser,
+            email,
+            full_name: hotelName,
+            updated_at: now,
+          })
+          .eq('id', existingHotelUser.id),
+        'updateHotelPortalUser'
+      )
+    }
+    return
+  }
+
+  const pass = portalPassword?.trim() || ''
+  if (pass.length < 6) {
+    throw new Error('Please enter a password (at least 6 characters) to activate hotel login.')
+  }
+
+  const shop = await supabaseGetShopProfile()
+  const uid = `user_hotel_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const authUid = await provisionAuthUser({
+    profileId: uid,
+    username: cleanUser,
+    email,
+    role: 'hotel',
+    hotelId,
+    passwordPlain: pass,
+  })
+
+  mustOk(
+    await sb.from('users').insert({
+      id: uid,
+      auth_user_id: authUid,
+      username: cleanUser,
+      email,
+      full_name: hotelName,
+      role: 'hotel',
+      hotel_id: hotelId,
+      shop_name: shop.shopName,
+      shop_contact: shop.shopContact,
+      shop_address: shop.shopAddress,
+      created_at: now,
+      updated_at: now,
+    }),
+    'insertHotelPortalUser'
+  )
+}
+
+export async function supabaseCreateHotel(input: {
+  name: string
+  ownerName?: string
+  mobile: string
+  address?: string
+  defaultDiscountPerKg?: number
+  notes?: string
+  portalUsername?: string
+  portalPassword?: string
+}): Promise<Hotel> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const id = `hotel_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const now = new Date().toISOString()
+  const discPaise = Math.max(0, rupeesToPaise(Number(input.defaultDiscountPerKg) || 0))
+
+  mustOk(
+    await sb.from('hotels').insert({
+      id,
+      name: input.name.trim(),
+      owner_name: (input.ownerName || '').trim(),
+      mobile: input.mobile.trim(),
+      address: (input.address || '').trim(),
+      default_discount_paise: discPaise,
+      notes: input.notes?.trim() || null,
+      created_at: now,
+      updated_at: now,
+    }),
+    'createHotel'
+  )
+
+  if (input.portalUsername?.trim()) {
+    try {
+      await upsertHotelPortalUser(id, input.name.trim(), input.portalUsername, input.portalPassword)
+    } catch (err) {
+      await sb.from('hotels').delete().eq('id', id)
+      throw err
+    }
+  }
+
+  const created = await supabaseGetHotelById(id)
+  if (!created) throw new Error('Hotel retrieval failed after creation')
+  return created
+}
+
+export async function supabaseUpdateHotel(
+  id: string,
+  updates: Partial<{
+    name: string
+    ownerName: string
+    mobile: string
+    address: string
+    defaultDiscountPerKg: number
+    portalUsername: string
+    portalPassword: string
+    notes: string
+  }>
+): Promise<Hotel | null> {
+  const sb = getSupabaseAdmin()
+  const { data: existing } = await sb.from('hotels').select('*').eq('id', id).maybeSingle()
+  if (!existing) return null
+
+  const now = new Date().toISOString()
+  const nextName = updates.name !== undefined ? updates.name.trim() : existing.name
+  const discPaise =
+    updates.defaultDiscountPerKg !== undefined
+      ? Math.max(0, rupeesToPaise(Number(updates.defaultDiscountPerKg) || 0))
+      : Number(existing.default_discount_paise || 0)
+
+  mustOk(
+    await sb
+      .from('hotels')
+      .update({
+        name: nextName,
+        owner_name: updates.ownerName !== undefined ? updates.ownerName.trim() : existing.owner_name,
+        mobile: updates.mobile !== undefined ? updates.mobile.trim() : existing.mobile,
+        address: updates.address !== undefined ? updates.address.trim() : existing.address,
+        default_discount_paise: discPaise,
+        notes: updates.notes !== undefined ? updates.notes.trim() || null : existing.notes,
+        updated_at: now,
+      })
+      .eq('id', id),
+    'updateHotel'
+  )
+
+  if (updates.portalUsername !== undefined && updates.portalUsername.trim()) {
+    await upsertHotelPortalUser(id, nextName, updates.portalUsername, updates.portalPassword)
+  } else if (updates.portalPassword && updates.portalPassword.trim()) {
+    const { data: hu } = await sb
+      .from('users')
+      .select('username')
+      .eq('hotel_id', id)
+      .eq('role', 'hotel')
+      .maybeSingle()
+    if (!hu) {
+      throw new Error('Please set a Login Username first before setting a password.')
+    }
+    await upsertHotelPortalUser(id, nextName, hu.username, updates.portalPassword)
+  }
+
+  return supabaseGetHotelById(id)
+}
+
+export async function supabaseDeleteHotel(id: string): Promise<{ deleted: boolean; error?: string }> {
+  const sb = getSupabaseAdmin()
+  const { data: existing } = await sb.from('hotels').select('id').eq('id', id).maybeSingle()
+  if (!existing) return { deleted: false, error: 'Hotel not found' }
+
+  // Delete Supabase Auth users linked to this hotel
+  const { data: portalUsers } = await sb.from('users').select('id, auth_user_id').eq('hotel_id', id)
+  for (const pu of portalUsers || []) {
+    if (pu.auth_user_id) {
+      await sb.auth.admin.deleteUser(pu.auth_user_id).catch(() => {})
+    }
+  }
+  await sb.from('users').delete().eq('hotel_id', id)
+
+  // Note: Historical bills and payment records remain preserved for audit & Bill History
+  mustOk(await sb.from('hotels').delete().eq('id', id), 'deleteHotel')
+  return { deleted: true }
+}
+
+// ----------------------------------------------------------------------------
+// Dynamic Daily Paper Rate (Shop Owner Editable -> Real-Time Hotel Sync)
+// ----------------------------------------------------------------------------
+export async function supabaseGetDailyRate(): Promise<DailyRateInfo> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const { data: rate } = await sb.from('daily_rates').select('*').eq('id', 1).maybeSingle()
+
+  if (!rate) {
+    return {
+      ratePerKg: 0,
+      updatedAt: '',
+      updatedByName: '',
+    }
+  }
+
+  return {
+    ratePerKg: paiseToRupees(Number(rate.rate_paise)),
+    updatedAt: rate.updated_at,
+    updatedByName: rate.updated_by_name || 'Shop Owner',
+  }
+}
+
+export async function supabaseGetDailyRateHistory(limit = 20): Promise<DailyRateHistoryItem[]> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const rows =
+    mustData(
+      await sb.from('daily_rate_history').select('*').order('updated_at', { ascending: false }).limit(limit),
+      'getDailyRateHistory'
+    ) || []
+
+  return rows.map((r) => ({
+    id: r.id,
+    ratePerKg: paiseToRupees(Number(r.rate_paise)),
+    previousRatePerKg:
+      r.previous_rate_paise !== null && r.previous_rate_paise !== undefined
+        ? paiseToRupees(Number(r.previous_rate_paise))
+        : null,
+    updatedByName: r.updated_by_name,
+    updatedAt: r.updated_at,
+  }))
+}
+
+export async function supabaseUpdateDailyRate(ratePerKg: number, actor: User): Promise<DailyRateInfo> {
+  if (!Number.isFinite(ratePerKg) || ratePerKg <= 0) {
+    throw new Error('Chicken rate per KG must be a positive number.')
+  }
+
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const newRatePaise = rupeesToPaise(ratePerKg)
+  const now = new Date().toISOString()
+
+  const { data: current } = await sb.from('daily_rates').select('rate_paise').eq('id', 1).maybeSingle()
+  const prevPaise = current ? Number(current.rate_paise) : null
+
+  mustOk(
+    await sb.from('daily_rates').upsert(
+      {
+        id: 1,
+        rate_paise: newRatePaise,
+        updated_by_id: actor.id,
+        updated_by_name: actor.fullName || 'Shop Owner',
+        updated_at: now,
+      },
+      { onConflict: 'id' }
+    ),
+    'updateDailyRate'
+  )
+
+  mustOk(
+    await sb.from('daily_rate_history').insert({
+      id: `rate_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      rate_paise: newRatePaise,
+      previous_rate_paise: prevPaise,
+      updated_by_id: actor.id,
+      updated_by_name: actor.fullName || 'Shop Owner',
+      updated_at: now,
+    }),
+    'insertDailyRateHistory'
+  )
+
+  const info: DailyRateInfo = {
+    ratePerKg: paiseToRupees(newRatePaise),
+    updatedAt: now,
+    updatedByName: actor.fullName || 'Shop Owner',
+  }
+  broadcastDailyRate(info)
+  return info
+}
+
+// ----------------------------------------------------------------------------
+// Bills & Itemized Invoices
+// ----------------------------------------------------------------------------
+function mapPaymentRow(r: any): PaymentRecord {
+  return {
+    id: r.id,
+    billId: r.bill_id || null,
+    billNo: r.bill_no || null,
+    hotelId: r.hotel_id,
+    hotelName: r.hotel_name,
+    amount: paiseToRupees(Number(r.amount_paise)),
+    paymentDate: r.payment_date,
+    paymentMode: r.payment_mode as PaymentMode,
+    transactionRef: r.transaction_ref || undefined,
+    notes: r.notes || undefined,
+    approvalStatus: (r.approval_status || 'Approved') as PaymentApprovalStatus,
+    submittedByRole: (r.submitted_by_role || 'owner') as UserRole,
+    submittedByName: r.submitted_by_name || undefined,
+    receiptUrl: r.receipt_url || null,
+    receiptName: r.receipt_name || null,
+    approvedAt: r.approved_at || null,
+    approvedByName: r.approved_by_name || null,
+    rejectionReason: r.rejection_reason || null,
+    createdAt: r.created_at,
+  }
+}
+
+export async function supabaseListBills(filters?: {
+  hotelId?: string
+  date?: string
+  fromDate?: string
+  toDate?: string
+  paymentStatus?: string
+  search?: string
+}): Promise<Bill[]> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+
+  let q = sb
+    .from('bills')
+    .select('*')
+    .order('bill_date', { ascending: false })
+    .order('created_at', { ascending: false })
+
+  if (filters?.hotelId) q = q.eq('hotel_id', filters.hotelId)
+  if (filters?.date) q = q.eq('bill_date', filters.date)
+  if (filters?.fromDate) q = q.gte('bill_date', filters.fromDate)
+  if (filters?.toDate) q = q.lte('bill_date', filters.toDate)
+  if (filters?.paymentStatus && filters.paymentStatus !== 'All') {
+    q = q.eq('payment_status', filters.paymentStatus)
+  }
+  if (filters?.search && filters.search.trim()) {
+    const s = `%${sanitizePostgrestPattern(filters.search)}%`
+    if (s !== '%%') {
+      q = q.or(`bill_no.ilike.${s},hotel_name.ilike.${s},hotel_mobile.ilike.${s}`)
+    }
+  }
+
+  const rows = mustData(await q, 'listBills') || []
+  if (rows.length === 0) return []
+
+  const billIds = rows.map((r) => r.id)
+  const items =
+    mustData(
+      await sb.from('bill_items').select('*').in('bill_id', billIds).order('item_no', { ascending: true }),
+      'listBills.items'
+    ) || []
+
+  const billPayments =
+    mustData(
+      await sb.from('payments').select('*').in('bill_id', billIds).order('created_at', { ascending: false }),
+      'listBills.payments'
+    ) || []
+
+  const itemsByBill = new Map<string, BillItem[]>()
+  items.forEach((it) => {
+    const arr = itemsByBill.get(it.bill_id) || []
+    arr.push({
+      id: it.id,
+      billId: it.bill_id,
+      itemName: it.item_name,
+      quantityKg: gramsToKg(Number(it.quantity_grams)),
+      originalRatePerKg: paiseToRupees(Number(it.original_rate_paise)),
+      discountPerKg: paiseToRupees(Number(it.discount_paise)),
+      finalRatePerKg: paiseToRupees(Number(it.final_rate_paise)),
+      originalAmount: paiseToRupees(Number(it.original_amount_paise)),
+      totalDiscount: paiseToRupees(Number(it.total_discount_paise)),
+      finalAmount: paiseToRupees(Number(it.final_amount_paise)),
+    })
+    itemsByBill.set(it.bill_id, arr)
+  })
+
+  const paymentsByBill = new Map<string, PaymentRecord[]>()
+  billPayments.forEach((p) => {
+    if (!p.bill_id) return
+    const arr = paymentsByBill.get(p.bill_id) || []
+    arr.push(mapPaymentRow(p))
+    paymentsByBill.set(p.bill_id, arr)
+  })
+
+  return rows.map((r) => ({
+    id: r.id,
+    billNo: r.bill_no,
+    date: r.bill_date,
+    hotelId: r.hotel_id,
+    hotelName: r.hotel_name,
+    hotelOwnerName: r.hotel_owner_name,
+    hotelMobile: r.hotel_mobile,
+    hotelAddress: r.hotel_address,
+    hotelDefaultDiscountSnapshot: paiseToRupees(Number(r.hotel_default_discount_paise || 0)),
+    billDiscountOverridePerKg:
+      r.bill_discount_override_paise !== null && r.bill_discount_override_paise !== undefined
+        ? paiseToRupees(Number(r.bill_discount_override_paise))
+        : null,
+    items: itemsByBill.get(r.id) || [],
+    totalQuantityKg: gramsToKg(Number(r.total_quantity_grams)),
+    totalOriginalAmount: paiseToRupees(Number(r.total_original_paise)),
+    totalDiscountAmount: paiseToRupees(Number(r.total_discount_paise)),
+    finalPayableAmount: paiseToRupees(Number(r.final_payable_paise)),
+    amountPaid: paiseToRupees(Number(r.amount_paid_paise || 0)),
+    remainingBalance: paiseToRupees(Number(r.remaining_balance_paise || 0)),
+    paymentStatus: r.payment_status as PaymentStatus,
+    paymentMode: r.payment_mode as PaymentMode,
+    notes: r.notes || undefined,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    payments: paymentsByBill.get(r.id) || [],
+  }))
+}
+
+export async function supabaseGetBillById(id: string): Promise<Bill | null> {
+  const sb = getSupabaseAdmin()
+  const { data: row } = await sb.from('bills').select('*').eq('id', id).maybeSingle()
+  if (!row) return null
+  const items =
+    mustData(
+      await sb.from('bill_items').select('*').eq('bill_id', id).order('item_no', { ascending: true }),
+      'getBillById.items'
+    ) || []
+  const billPayments =
+    mustData(
+      await sb.from('payments').select('*').eq('bill_id', id).order('created_at', { ascending: false }),
+      'getBillById.payments'
+    ) || []
+
+  return {
+    id: row.id,
+    billNo: row.bill_no,
+    date: row.bill_date,
+    hotelId: row.hotel_id,
+    hotelName: row.hotel_name,
+    hotelOwnerName: row.hotel_owner_name,
+    hotelMobile: row.hotel_mobile,
+    hotelAddress: row.hotel_address,
+    hotelDefaultDiscountSnapshot: paiseToRupees(Number(row.hotel_default_discount_paise || 0)),
+    billDiscountOverridePerKg:
+      row.bill_discount_override_paise !== null && row.bill_discount_override_paise !== undefined
+        ? paiseToRupees(Number(row.bill_discount_override_paise))
+        : null,
+    items: items.map((it) => ({
+      id: it.id,
+      billId: it.bill_id,
+      itemName: it.item_name,
+      quantityKg: gramsToKg(Number(it.quantity_grams)),
+      originalRatePerKg: paiseToRupees(Number(it.original_rate_paise)),
+      discountPerKg: paiseToRupees(Number(it.discount_paise)),
+      finalRatePerKg: paiseToRupees(Number(it.final_rate_paise)),
+      originalAmount: paiseToRupees(Number(it.original_amount_paise)),
+      totalDiscount: paiseToRupees(Number(it.total_discount_paise)),
+      finalAmount: paiseToRupees(Number(it.final_amount_paise)),
+    })),
+    totalQuantityKg: gramsToKg(Number(row.total_quantity_grams)),
+    totalOriginalAmount: paiseToRupees(Number(row.total_original_paise)),
+    totalDiscountAmount: paiseToRupees(Number(row.total_discount_paise)),
+    finalPayableAmount: paiseToRupees(Number(row.final_payable_paise)),
+    amountPaid: paiseToRupees(Number(row.amount_paid_paise || 0)),
+    remainingBalance: paiseToRupees(Number(row.remaining_balance_paise || 0)),
+    paymentStatus: row.payment_status as PaymentStatus,
+    paymentMode: row.payment_mode as PaymentMode,
+    notes: row.notes || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    payments: billPayments.map(mapPaymentRow),
+  }
+}
+
+export async function supabaseCreateBill(input: {
+  date: string
+  hotelId: string
+  billDiscountOverridePerKg?: number | null
+  items: {
+    itemName: string
+    quantityKg: number
+    originalRatePerKg: number
+    discountPerKg: number
+  }[]
+  advancePaid: number
+  paymentMode: PaymentMode
+  notes?: string
+}): Promise<Bill> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+  const { data: hotel } = await sb.from('hotels').select('*').eq('id', input.hotelId).maybeSingle()
+  if (!hotel) throw new Error('Selected hotel not found.')
+  if (!input.items || input.items.length === 0) {
+    throw new Error('At least one chicken item is required.')
+  }
+
+  const calcItems = input.items.map((it, idx) => {
+    if (!it.itemName || !it.itemName.trim()) {
+      throw new Error(`Item #${idx + 1} name cannot be empty.`)
+    }
+    if (!Number.isFinite(Number(it.quantityKg)) || Number(it.quantityKg) <= 0) {
+      throw new Error(`Item #${idx + 1} quantity must be greater than 0.`)
+    }
+    if (!Number.isFinite(Number(it.originalRatePerKg)) || Number(it.originalRatePerKg) <= 0) {
+      throw new Error(`Item #${idx + 1} original rate must be greater than 0.`)
+    }
+    if (Number(it.discountPerKg) < 0) {
+      throw new Error(`Item #${idx + 1} discount cannot be negative.`)
+    }
+    if (Number(it.discountPerKg) > Number(it.originalRatePerKg)) {
+      throw new Error(`Item #${idx + 1} discount cannot exceed original rate.`)
+    }
+    return calculateBillItem(it)
+  })
+
+  const totalGrams = calcItems.reduce((s, it) => s + kgToGrams(it.quantityKg), 0)
+  const totalOrigPaise = calcItems.reduce((s, it) => s + rupeesToPaise(it.originalAmount), 0)
+  const totalDiscPaise = calcItems.reduce((s, it) => s + rupeesToPaise(it.totalDiscount), 0)
+  const finalPayablePaise = totalOrigPaise - totalDiscPaise
+
+  const requestedAdvance = Math.max(0, rupeesToPaise(Number(input.advancePaid) || 0))
+  const paidPaise = Math.min(requestedAdvance, finalPayablePaise)
+  const remPaise = Math.max(0, finalPayablePaise - paidPaise)
+  const status = derivePaymentStatus(finalPayablePaise, paidPaise)
+
+  // Atomic invoice sequence via PostgreSQL RPC
+  const seqRes = await sb.rpc('next_bill_seq')
+  let nextSeq: number
+  if (seqRes.error || seqRes.data === null || seqRes.data === undefined) {
+    const { data: seqRow } = await sb.from('bill_sequence').select('last_seq').eq('id', 1).maybeSingle()
+    nextSeq = (seqRow?.last_seq ? Number(seqRow.last_seq) : 1000) + 1
+    mustOk(await sb.from('bill_sequence').upsert({ id: 1, last_seq: nextSeq }), 'billSequence.fallback')
+  } else {
+    nextSeq = Number(seqRes.data)
+  }
+
+  const now = new Date().toISOString()
+  const billDate = input.date || getISTDate(0)
+  const year = billDate.slice(0, 4) || new Date().getFullYear()
+  const billId = `bill_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const billNo = `CS-${year}-${nextSeq}`
+
+  mustOk(
+    await sb.from('bills').insert({
+      id: billId,
+      bill_no: billNo,
+      bill_date: billDate,
+      hotel_id: hotel.id,
+      hotel_name: hotel.name,
+      hotel_owner_name: hotel.owner_name || '',
+      hotel_mobile: hotel.mobile || '',
+      hotel_address: hotel.address || '',
+      hotel_default_discount_paise: Number(hotel.default_discount_paise || 0),
+      bill_discount_override_paise:
+        input.billDiscountOverridePerKg !== null &&
+        input.billDiscountOverridePerKg !== undefined &&
+        !isNaN(Number(input.billDiscountOverridePerKg))
+          ? rupeesToPaise(Number(input.billDiscountOverridePerKg))
+          : null,
+      total_quantity_grams: totalGrams,
+      total_original_paise: totalOrigPaise,
+      total_discount_paise: totalDiscPaise,
+      final_payable_paise: finalPayablePaise,
+      amount_paid_paise: paidPaise,
+      remaining_balance_paise: remPaise,
+      payment_status: status,
+      payment_mode: input.paymentMode || 'Cash',
+      notes: input.notes?.trim() || null,
+      created_at: now,
+      updated_at: now,
+    }),
+    'createBill.bill'
+  )
+
+  const itemInserts = calcItems.map((it, idx) => ({
+    id: `${billId}_it_${idx + 1}`,
+    bill_id: billId,
+    item_no: idx + 1,
+    item_name: it.itemName,
+    quantity_grams: kgToGrams(it.quantityKg),
+    original_rate_paise: rupeesToPaise(it.originalRatePerKg),
+    discount_paise: rupeesToPaise(it.discountPerKg),
+    final_rate_paise: rupeesToPaise(it.finalRatePerKg),
+    original_amount_paise: rupeesToPaise(it.originalAmount),
+    total_discount_paise: rupeesToPaise(it.totalDiscount),
+    final_amount_paise: rupeesToPaise(it.finalAmount),
+  }))
+
+  const itemRes = await sb.from('bill_items').insert(itemInserts)
+  if (itemRes.error) {
+    await sb.from('bills').delete().eq('id', billId)
+    throw new Error(`[Supabase:createBill.items] ${itemRes.error.message}`)
+  }
+
+  if (paidPaise > 0) {
+    mustOk(
+      await sb.from('payments').insert({
+        id: `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        bill_id: billId,
+        bill_no: billNo,
+        hotel_id: hotel.id,
+        hotel_name: hotel.name,
+        amount_paise: paidPaise,
+        payment_date: billDate,
+        payment_mode: input.paymentMode || 'Cash',
+        transaction_ref: `ADV-${billNo}`,
+        notes: `Advance payment received on bill ${billNo}`,
+        approval_status: 'Approved',
+        submitted_by_role: 'owner',
+        submitted_by_name: 'Shop Owner',
+        approved_at: now,
+        approved_by_name: 'Shop Owner',
+        created_at: now,
+      }),
+      'createBill.payment'
+    )
+  }
+
+  broadcastPaymentUpdate({
+    type: 'bill_created',
+    hotelId: hotel.id,
+    billId,
+    updatedAt: now,
+  })
+
+  const created = await supabaseGetBillById(billId)
+  if (!created) throw new Error('Bill retrieval failed after creation')
+  return created
+}
+
+export async function supabaseDeleteBill(id: string): Promise<boolean> {
+  const sb = getSupabaseAdmin()
+  const { data: bill } = await sb.from('bills').select('id, hotel_id').eq('id', id).maybeSingle()
+  if (!bill) return false
+  mustOk(await sb.from('bills').delete().eq('id', id), 'deleteBill')
+  broadcastPaymentUpdate({
+    type: 'payment_reviewed',
+    hotelId: bill.hotel_id,
+    updatedAt: new Date().toISOString(),
+  })
+  return true
+}
+
+export async function supabaseGetItemNameSuggestions(): Promise<string[]> {
+  const sb = getSupabaseAdmin()
+  const { data: items } = await sb.from('bill_items').select('item_name').order('item_name', { ascending: true }).limit(50)
+  const examples = [
+    'Boneless Chicken',
+    'Wings Chicken',
+    'Liver',
+    'Kadanakaya',
+    'Dum Chicken',
+    'Curry Chicken',
+    'Skinless Chicken Full Body',
+    'Skin Chicken Full Body',
+  ]
+  const set = new Set<string>([...(items || []).map((it) => it.item_name?.trim()).filter(Boolean), ...examples])
+  return Array.from(set)
+}
+
+// ----------------------------------------------------------------------------
+// Payments, Receipt Proofs & Two-Way Approvals
+// ----------------------------------------------------------------------------
+export async function supabaseListPayments(filters?: {
+  hotelId?: string
+  billId?: string
+  approvalStatus?: PaymentApprovalStatus
+}): Promise<PaymentRecord[]> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+
+  const activeHotels = mustData(await sb.from('hotels').select('id'), 'listPayments.activeHotels') || []
+  const activeIds = activeHotels.map((h) => h.id)
+  if (activeIds.length === 0) return []
+
+  let q = sb
+    .from('payments')
+    .select('*')
+    .in('hotel_id', activeIds)
+    .order('created_at', { ascending: false })
+    .order('payment_date', { ascending: false })
+
+  if (filters?.hotelId) q = q.eq('hotel_id', filters.hotelId)
+  if (filters?.billId) q = q.eq('bill_id', filters.billId)
+  if (filters?.approvalStatus) q = q.eq('approval_status', filters.approvalStatus)
+
+  const rows = mustData(await q, 'listPayments') || []
+  return rows.map(mapPaymentRow)
+}
+
+export async function supabaseGetPaymentById(id: string): Promise<PaymentRecord | null> {
+  const sb = getSupabaseAdmin()
+  const { data: row } = await sb.from('payments').select('*').eq('id', id).maybeSingle()
+  return row ? mapPaymentRow(row) : null
+}
+
+export async function supabaseGetPaymentByReceiptUrl(receiptUrl: string): Promise<PaymentRecord | null> {
+  const sb = getSupabaseAdmin()
+  const { data: row } = await sb.from('payments').select('*').eq('receipt_url', receiptUrl).limit(1).maybeSingle()
+  return row ? mapPaymentRow(row) : null
+}
+
+export async function supabaseSubmitHotelPayment(input: {
+  hotelId: string
+  amount: number
+  paymentDate?: string
+  paymentMode: PaymentMode
+  transactionRef?: string
+  notes?: string
+  receiptUrl?: string | null
+  receiptName?: string | null
+  actor: User
+}): Promise<PaymentRecord> {
+  const sb = getSupabaseAdmin()
+  const { data: hotel } = await sb.from('hotels').select('*').eq('id', input.hotelId).maybeSingle()
+  if (!hotel) throw new Error('Hotel account not found.')
+
+  const allowedModes: PaymentMode[] = ['Cash', 'UPI', 'Bank Transfer']
+  if (!allowedModes.includes(input.paymentMode)) {
+    throw new Error('Payment method must be Cash, UPI, or Bank Transfer.')
+  }
+
+  const amountPaise = rupeesToPaise(Number(input.amount) || 0)
+  if (amountPaise <= 0) {
+    throw new Error('Payment amount must be greater than zero.')
+  }
+
+  const id = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const now = new Date().toISOString()
+  const paymentDate = input.paymentDate || getISTDate(0)
+
+  mustOk(
+    await sb.from('payments').insert({
+      id,
+      bill_id: null,
+      bill_no: null,
+      hotel_id: hotel.id,
+      hotel_name: hotel.name,
+      amount_paise: amountPaise,
+      payment_date: paymentDate,
+      payment_mode: input.paymentMode,
+      transaction_ref: input.transactionRef?.trim() || null,
+      notes: input.notes?.trim() || 'Hotel payment submission awaiting Shop Owner verification',
+      approval_status: 'Pending',
+      submitted_by_role: 'hotel',
+      submitted_by_name: input.actor.fullName || hotel.name,
+      receipt_url: input.receiptUrl || null,
+      receipt_name: input.receiptName || null,
+      approved_at: null,
+      approved_by_name: null,
+      rejection_reason: null,
+      created_at: now,
+    }),
+    'submitHotelPayment'
+  )
+
+  const created = await supabaseGetPaymentById(id)
+  if (!created) throw new Error('Failed to retrieve submitted payment')
+
+  broadcastPaymentUpdate({
+    type: 'payment_submitted',
+    hotelId: hotel.id,
+    payment: created,
+    updatedAt: now,
+  })
+  return created
+}
+
+export async function supabaseReviewPayment(input: {
+  paymentId: string
+  decision: 'Approved' | 'Rejected'
+  rejectionReason?: string
+  actor: User
+}): Promise<PaymentRecord> {
+  if (input.actor.role !== 'owner') {
+    throw new Error('Only the Shop Owner can approve or reject hotel payments.')
+  }
+
+  const sb = getSupabaseAdmin()
+  const existing = await supabaseGetPaymentById(input.paymentId)
+  if (!existing) throw new Error('Payment submission not found.')
+  if (existing.approvalStatus !== 'Pending') {
+    throw new Error(`This payment has already been ${existing.approvalStatus.toLowerCase()}.`)
+  }
+
+  const now = new Date().toISOString()
+  const reason =
+    input.decision === 'Rejected'
+      ? input.rejectionReason?.trim() || 'Rejected by Shop Owner'
+      : null
+
+  const { data: updatedRows, error } = await sb
+    .from('payments')
+    .update({
+      approval_status: input.decision,
+      approved_at: now,
+      approved_by_name: input.actor.fullName || 'Shop Owner',
+      rejection_reason: reason,
+    })
+    .eq('id', input.paymentId)
+    .eq('approval_status', 'Pending')
+    .select('*')
+
+  if (error) throw new Error(`[Supabase:reviewPayment] ${error.message}`)
+  if (!updatedRows || updatedRows.length === 0) {
+    throw new Error('This payment has already been reviewed.')
+  }
+
+  const mapped = mapPaymentRow(updatedRows[0])
+  broadcastPaymentUpdate({
+    type: 'payment_reviewed',
+    hotelId: mapped.hotelId,
+    payment: mapped,
+    updatedAt: now,
+  })
+  return mapped
+}
+
+export async function supabaseRecordPayment(input: {
+  hotelId: string
+  billId?: string | null
+  amount: number
+  paymentDate?: string
+  paymentMode: PaymentMode
+  transactionRef?: string
+  notes?: string
+  actor?: User
+}): Promise<PaymentRecord[]> {
+  const sb = getSupabaseAdmin()
+  const { data: hotel } = await sb.from('hotels').select('*').eq('id', input.hotelId).maybeSingle()
+  if (!hotel) throw new Error('Hotel not found.')
+
+  const totalPayPaise = rupeesToPaise(Number(input.amount) || 0)
+  if (totalPayPaise <= 0) throw new Error('Payment amount must be greater than zero.')
+
+  let billNoRef: string | null = null
+  let billIdRef: string | null = null
+  if (input.billId) {
+    const { data: targetBill } = await sb
+      .from('bills')
+      .select('id, bill_no')
+      .eq('id', input.billId)
+      .eq('hotel_id', hotel.id)
+      .maybeSingle()
+    if (!targetBill) throw new Error('Target bill not found for this hotel.')
+    billIdRef = targetBill.id
+    billNoRef = targetBill.bill_no
+  }
+
+  const id = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const now = new Date().toISOString()
+  const paymentDate = input.paymentDate || getISTDate(0)
+  const actorName = input.actor?.fullName || 'Shop Owner'
+
+  mustOk(
+    await sb.from('payments').insert({
+      id,
+      bill_id: billIdRef,
+      bill_no: billNoRef,
+      hotel_id: hotel.id,
+      hotel_name: hotel.name,
+      amount_paise: totalPayPaise,
+      payment_date: paymentDate,
+      payment_mode: input.paymentMode || 'Cash',
+      transaction_ref: input.transactionRef?.trim() || null,
+      notes:
+        input.notes?.trim() ||
+        (billNoRef ? `Payment received against ${billNoRef}` : 'Confirmed hotel payment received'),
+      approval_status: 'Approved',
+      submitted_by_role: 'owner',
+      submitted_by_name: actorName,
+      approved_at: now,
+      approved_by_name: actorName,
+      created_at: now,
+    }),
+    'recordPayment'
+  )
+
+  const created = await supabaseGetPaymentById(id)
+  if (!created) throw new Error('Payment creation failed')
+
+  broadcastPaymentUpdate({
+    type: 'payment_recorded',
+    hotelId: hotel.id,
+    payment: created,
+    updatedAt: now,
+  })
+  return [created]
+}
+
+// ----------------------------------------------------------------------------
+// Dashboards & Reports
+// ----------------------------------------------------------------------------
+export async function supabaseGetDashboardSummary(): Promise<DashboardSummary> {
+  const today = getISTDate(0)
+  const [hotels, bills, payments, rateInfo] = await Promise.all([
+    supabaseListHotels(),
+    supabaseListBills(),
+    supabaseListPayments(),
+    supabaseGetDailyRate(),
+  ])
+
+  const todayBills = bills.filter((b) => b.date === today)
+  const todayPayments = payments.filter((p) => p.paymentDate === today && p.approvalStatus === 'Approved')
+
+  const todaySales = paiseToRupees(todayBills.reduce((s, b) => s + rupeesToPaise(b.finalPayableAmount), 0))
+  const todayDiscountGiven = paiseToRupees(todayBills.reduce((s, b) => s + rupeesToPaise(b.totalDiscountAmount), 0))
+  const todayReceived = paiseToRupees(todayPayments.reduce((s, p) => s + rupeesToPaise(p.amount), 0))
+
+  const totalSales = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.finalPayableAmount), 0))
+  const totalDiscountGiven = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.totalDiscountAmount), 0))
+  const totalKgSold = gramsToKg(bills.reduce((s, b) => s + kgToGrams(b.totalQuantityKg), 0))
+
+  const pendingPayments = payments.filter((p) => p.approvalStatus === 'Pending')
+  const totalAmountReceived = paiseToRupees(hotels.reduce((s, h) => s + rupeesToPaise(h.totalPaid), 0))
+  const totalPendingPayments = paiseToRupees(hotels.reduce((s, h) => s + rupeesToPaise(h.outstandingBalance), 0))
+  const totalAdvanceCredit = paiseToRupees(hotels.reduce((s, h) => s + rupeesToPaise(h.advanceCredit), 0))
+  const pendingApprovalAmount = paiseToRupees(pendingPayments.reduce((s, p) => s + rupeesToPaise(p.amount), 0))
+
+  const hotelBalances = hotels
+    .map((h) => ({
+      hotelId: h.id,
+      hotelName: h.name,
+      ownerName: h.ownerName,
+      mobile: h.mobile,
+      defaultDiscountPerKg: h.defaultDiscountPerKg,
+      totalBills: h.totalBills,
+      totalSales: h.totalSales,
+      totalPaid: h.totalPaid,
+      advancePaymentTotal: h.advancePaymentTotal,
+      outstandingBalance: h.outstandingBalance,
+      advanceCredit: h.advanceCredit,
+      pendingApprovalAmount: h.pendingApprovalAmount,
+      pendingApprovalCount: h.pendingApprovalCount,
+    }))
+    .sort((a, b) => b.outstandingBalance - a.outstandingBalance || b.advanceCredit - a.advanceCredit)
+
+  return {
+    todayDate: today,
+    todaySales,
+    todayOrders: todayBills.length,
+    todayDiscountGiven,
+    todayReceived,
+    totalBills: bills.length,
+    totalSales,
+    totalDiscountGiven,
+    totalAmountReceived,
+    totalPendingPayments,
+    totalAdvanceCredit,
+    pendingApprovalCount: pendingPayments.length,
+    pendingApprovalAmount,
+    pendingPayments,
+    totalKgSold,
+    dailyRate: rateInfo,
+    recentOrders: bills.slice(0, 8),
+    hotelBalances,
+  }
+}
+
+export async function supabaseGetHotelPortalSummary(hotelId: string): Promise<HotelPortalSummary | null> {
+  const hotel = await supabaseGetHotelById(hotelId)
+  if (!hotel) return null
+
+  const [bills, payments, rateInfo] = await Promise.all([
+    supabaseListBills({ hotelId }),
+    supabaseListPayments({ hotelId }),
+    supabaseGetDailyRate(),
+  ])
+
+  const totalOriginalAmount = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.totalOriginalAmount), 0))
+  const totalDiscountsSaved = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.totalDiscountAmount), 0))
+  const totalKgSupplied = gramsToKg(bills.reduce((s, b) => s + kgToGrams(b.totalQuantityKg), 0))
+
+  return {
+    hotel,
+    dailyRate: rateInfo,
+    totalBills: bills.length,
+    totalOriginalAmount,
+    totalDiscountsSaved,
+    totalBilledAmount: hotel.totalSales,
+    totalPaidAmount: hotel.totalPaid,
+    advancePaymentTotal: hotel.advancePaymentTotal,
+    totalPendingBalance: hotel.outstandingBalance,
+    availableAdvanceCredit: hotel.advanceCredit,
+    pendingApprovalAmount: hotel.pendingApprovalAmount,
+    pendingApprovalCount: hotel.pendingApprovalCount,
+    totalKgSupplied,
+    recentBills: bills.slice(0, 8),
+    recentPayments: payments.slice(0, 8),
+  }
+}
+
+export async function supabaseGetReportData(
+  period: 'daily' | 'weekly' | 'monthly' | 'custom',
+  fromDateParam?: string,
+  toDateParam?: string
+): Promise<ReportData> {
+  const today = getISTDate(0)
+  let fromDate = today
+  let toDate = today
+
+  if (period === 'daily') {
+    fromDate = fromDateParam || today
+    toDate = toDateParam || fromDate
+  } else if (period === 'weekly') {
+    fromDate = fromDateParam || getISTDate(-6)
+    toDate = toDateParam || today
+  } else if (period === 'monthly') {
+    fromDate = fromDateParam || `${today.slice(0, 7)}-01`
+    toDate = toDateParam || today
+  } else {
+    fromDate = fromDateParam || getISTDate(-29)
+    toDate = toDateParam || today
+  }
+
+  const [bills, hotels] = await Promise.all([
+    supabaseListBills({ fromDate, toDate }),
+    supabaseListHotels(),
+  ])
+
+  const totalSales = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.finalPayableAmount), 0))
+  const totalOriginalSales = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.totalOriginalAmount), 0))
+  const totalDiscountsGiven = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.totalDiscountAmount), 0))
+  const totalAmountReceived = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.amountPaid), 0))
+  const totalPendingPayments = paiseToRupees(bills.reduce((s, b) => s + rupeesToPaise(b.remainingBalance), 0))
+  const totalQuantityKg = gramsToKg(bills.reduce((s, b) => s + kgToGrams(b.totalQuantityKg), 0))
+
+  const hotelMap = new Map<string, HotelReportRow>()
+  for (const h of hotels) {
+    hotelMap.set(h.id, {
+      hotelId: h.id,
+      hotelName: h.name,
+      mobile: h.mobile,
+      defaultDiscountPerKg: h.defaultDiscountPerKg,
+      ordersCount: 0,
+      totalKg: 0,
+      originalAmount: 0,
+      totalDiscounts: 0,
+      finalSales: 0,
+      amountReceived: 0,
+      outstandingBalance: 0,
+    })
+  }
+
+  for (const b of bills) {
+    let row = hotelMap.get(b.hotelId)
+    if (!row) {
+      row = {
+        hotelId: b.hotelId,
+        hotelName: b.hotelName,
+        mobile: b.hotelMobile,
+        defaultDiscountPerKg: b.hotelDefaultDiscountSnapshot,
+        ordersCount: 0,
+        totalKg: 0,
+        originalAmount: 0,
+        totalDiscounts: 0,
+        finalSales: 0,
+        amountReceived: 0,
+        outstandingBalance: 0,
+      }
+      hotelMap.set(b.hotelId, row)
+    }
+    row.ordersCount += 1
+    row.totalKg = gramsToKg(kgToGrams(row.totalKg) + kgToGrams(b.totalQuantityKg))
+    row.originalAmount = paiseToRupees(rupeesToPaise(row.originalAmount) + rupeesToPaise(b.totalOriginalAmount))
+    row.totalDiscounts = paiseToRupees(rupeesToPaise(row.totalDiscounts) + rupeesToPaise(b.totalDiscountAmount))
+    row.finalSales = paiseToRupees(rupeesToPaise(row.finalSales) + rupeesToPaise(b.finalPayableAmount))
+    row.amountReceived = paiseToRupees(rupeesToPaise(row.amountReceived) + rupeesToPaise(b.amountPaid))
+    row.outstandingBalance = paiseToRupees(rupeesToPaise(row.outstandingBalance) + rupeesToPaise(b.remainingBalance))
+  }
+
+  const hotelWiseSales = Array.from(hotelMap.values()).sort((a, b) => b.finalSales - a.finalSales)
+  const hotelOutstandingBalances = hotels
+    .map((h) => ({
+      hotelId: h.id,
+      hotelName: h.name,
+      ownerName: h.ownerName,
+      mobile: h.mobile,
+      defaultDiscountPerKg: h.defaultDiscountPerKg,
+      totalBills: h.totalBills,
+      totalSales: h.totalSales,
+      totalPaid: h.totalPaid,
+      advancePaymentTotal: h.advancePaymentTotal,
+      outstandingBalance: h.outstandingBalance,
+      advanceCredit: h.advanceCredit,
+      pendingApprovalAmount: h.pendingApprovalAmount,
+      pendingApprovalCount: h.pendingApprovalCount,
+    }))
+    .sort((a, b) => b.outstandingBalance - a.outstandingBalance)
+
+  return {
+    period,
+    fromDate,
+    toDate,
+    totalSales,
+    totalOriginalSales,
+    totalOrders: bills.length,
+    totalQuantityKg,
+    totalDiscountsGiven,
+    totalAmountReceived,
+    totalPendingPayments,
+    hotelWiseSales,
+    hotelOutstandingBalances,
+    bills,
+  }
+}
+
+export async function supabaseClearAllData(): Promise<void> {
+  const sb = getSupabaseAdmin()
+  await sb.from('bill_items').delete().neq('id', '')
+  await sb.from('payments').delete().neq('id', '')
+  await sb.from('bills').delete().neq('id', '')
+  const { data: hotelUsers } = await sb.from('users').select('id, auth_user_id').eq('role', 'hotel')
+  for (const hu of hotelUsers || []) {
+    if (hu.auth_user_id) {
+      await sb.auth.admin.deleteUser(hu.auth_user_id).catch(() => {})
+    }
+  }
+  await sb.from('users').delete().eq('role', 'hotel')
+  await sb.from('hotels').delete().neq('id', '')
+  await sb.from('bill_sequence').upsert({ id: 1, last_seq: 1000 })
+}

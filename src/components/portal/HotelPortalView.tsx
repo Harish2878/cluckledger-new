@@ -192,7 +192,7 @@ export default function HotelPortalView({
 
   const { hotel } = hotelSummary
   const liveRate = dailyRate || hotelSummary.dailyRate
-  const commonRatePerKg = liveRate?.ratePerKg ?? 280
+  const commonRatePerKg = liveRate?.ratePerKg ?? 0
 
   const filteredBills = bills.filter((b) => {
     const q = searchTerm.trim().toLowerCase()
@@ -369,8 +369,14 @@ export default function HotelPortalView({
             <span>Today&apos;s Paper Rate</span>
           </h3>
           <div className="text-3xl sm:text-4xl font-black text-[#0b192c] tracking-tight">
-            {formatINR(commonRatePerKg)}{' '}
-            <span className="text-base sm:text-lg font-bold text-slate-500">/ KG</span>
+            {commonRatePerKg > 0 ? (
+              <>
+                {formatINR(commonRatePerKg)}{' '}
+                <span className="text-base sm:text-lg font-bold text-slate-500">/ KG</span>
+              </>
+            ) : (
+              <span className="text-lg sm:text-xl font-bold text-slate-400">Not Set Yet</span>
+            )}
           </div>
         </div>
 

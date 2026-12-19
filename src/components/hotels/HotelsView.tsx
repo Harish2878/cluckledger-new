@@ -456,7 +456,7 @@ export default function HotelsView({
                       type="password"
                       value={portalPassword}
                       onChange={(e) => setPortalPassword(e.target.value)}
-                      placeholder={editingHotel?.portalUsername ? '••••••••' : 'Min 4 chars'}
+                      placeholder={editingHotel?.portalUsername ? '••••••••' : 'Min 6 chars'}
                       className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[#0b192c] font-medium text-slate-900"
                     />
                   </div>

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { authenticateUser } from '@/lib/sqlite'
+import { authenticateUser, isUsingSupabase } from '@/lib/db'
 import { signSessionToken, SESSION_COOKIE_CONFIG } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
@@ -13,14 +13,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Username and password are required.' }, { status: 400 })
     }
 
-    const user = authenticateUser(username, password)
+    const { user, applyCookies } = await authenticateUser(username, password, req)
     if (!user) {
       return NextResponse.json({ error: 'Invalid username or password.' }, { status: 401 })
     }
 
-    const token = signSessionToken(user.id, user.username, user.role, user.hotelId || null, rememberMe)
     const res = NextResponse.json({ success: true, user })
 
+    if (isUsingSupabase()) {
+      // Strictly issue genuine Supabase Auth SSR cookies (no legacy cs_session token)
+      return applyCookies ? applyCookies(res) : res
+    }
+
+    // Local SQLite fallback session cookie
+    const token = signSessionToken(user.id, user.username, user.role, user.hotelId || null, rememberMe)
     const cookieOpts: any = {
       httpOnly: SESSION_COOKIE_CONFIG.httpOnly,
       sameSite: SESSION_COOKIE_CONFIG.sameSite,

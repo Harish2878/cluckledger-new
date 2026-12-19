@@ -15,8 +15,9 @@ next-env.d.ts
 *.db-shm
 *.db-wal
 
-# Environment variables & logs
+# Environment variables & logs (keep .env.example template only)
 .env*
+!.env.example
 *.tsbuildinfo
 npm-debug.log*
 yarn-debug.log*

@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { getPaymentById, reviewPayment } from '@/lib/sqlite'
+import { getPaymentById, reviewPayment } from '@/lib/db'
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { id } = await params
-  const payment = getPaymentById(id)
+  const payment = await getPaymentById(id)
   if (!payment) return NextResponse.json({ error: 'Payment not found' }, { status: 404 })
 
   if (user.role === 'hotel' && payment.hotelId !== user.hotelId) {
@@ -18,10 +18,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  // Rules 1 & 2: Strictly ONLY the Shop Owner can approve or reject payments
-  const user = requireOwner(req)
+  const user = await requireOwner(req)
   if (!user) {
-    const auth = requireAuth(req)
+    const auth = await requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Only the Shop Owner can approve or reject hotel payments.' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -45,7 +44,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       )
     }
 
-    const payment = reviewPayment({
+    const payment = await reviewPayment({
       paymentId: id,
       decision,
       actor: user,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { completePasswordReset } from '@/lib/sqlite'
+import { completePasswordReset } from '@/lib/db'
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'All fields are required.' }, { status: 400 })
     }
 
-    const res = completePasswordReset(usernameOrEmail, code, newPassword)
+    const res = await completePasswordReset(usernameOrEmail, code, newPassword, req)
     if (!res.success) {
       return NextResponse.json({ error: res.error || 'Could not reset password' }, { status: 400 })
     }

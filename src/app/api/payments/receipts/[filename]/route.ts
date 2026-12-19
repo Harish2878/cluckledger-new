@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/route-guard'
-import { getPaymentByReceiptUrl } from '@/lib/sqlite'
+import { getPaymentByReceiptUrl, isUsingSupabase } from '@/lib/db'
+import { downloadReceiptFromStorage } from '@/lib/supabase'
 
-const RECEIPTS_DIR = path.join(process.cwd(), 'data', 'receipts')
 const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -13,11 +14,18 @@ const CONTENT_TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
 }
 
+function getCandidateDirs(): string[] {
+  return [
+    path.join(os.tmpdir(), 'chicken-shop-receipts'),
+    path.join(process.cwd(), 'data', 'receipts'),
+  ]
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ filename: string }> }
 ) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { filename } = await params
@@ -26,7 +34,7 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid filename' }, { status: 400 })
   }
 
-  const payment = getPaymentByReceiptUrl(`/api/payments/receipts/${safeName}`)
+  const payment = await getPaymentByReceiptUrl(`/api/payments/receipts/${safeName}`)
   if (!payment) {
     return NextResponse.json({ error: 'Receipt record not found' }, { status: 404 })
   }
@@ -36,16 +44,29 @@ export async function GET(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const filePath = path.join(RECEIPTS_DIR, safeName)
-  if (!fs.existsSync(filePath)) {
-    return NextResponse.json({ error: 'Receipt file missing on disk' }, { status: 404 })
+  let buffer: Buffer | null = null
+  if (isUsingSupabase()) {
+    buffer = await downloadReceiptFromStorage(safeName)
+  }
+
+  if (!buffer) {
+    for (const dir of getCandidateDirs()) {
+      const filePath = path.join(dir, safeName)
+      if (fs.existsSync(filePath)) {
+        buffer = fs.readFileSync(filePath)
+        break
+      }
+    }
+  }
+
+  if (!buffer) {
+    return NextResponse.json({ error: 'Receipt file missing' }, { status: 404 })
   }
 
   const ext = path.extname(safeName).toLowerCase()
   const contentType = CONTENT_TYPES[ext] || 'application/octet-stream'
-  const buffer = fs.readFileSync(filePath)
 
-  return new NextResponse(buffer, {
+  return new NextResponse(new Uint8Array(buffer), {
     headers: {
       'Content-Type': contentType,
       'Content-Disposition': `inline; filename="${safeName}"`,

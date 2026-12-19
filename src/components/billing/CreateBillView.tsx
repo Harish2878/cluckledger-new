@@ -60,7 +60,7 @@ export default function CreateBillView({
   const [specialBillDiscountPerKg, setSpecialBillDiscountPerKg] = useState<string>('0')
 
   const initialDiscount = preSelectedHotel ? String(preSelectedHotel.defaultDiscountPerKg) : '0'
-  const baseRateStr = String(dailyRatePerKg || 280)
+  const baseRateStr = dailyRatePerKg > 0 ? String(dailyRatePerKg) : ''
   const prevBaseRateRef = useRef<string>(baseRateStr)
 
   const [lines, setLines] = useState<DraftLine[]>([
@@ -75,7 +75,7 @@ export default function CreateBillView({
 
   // If the common rate updates in real time while drafting, update any row still on the previous default
   useEffect(() => {
-    const nextStr = String(dailyRatePerKg || 280)
+    const nextStr = dailyRatePerKg > 0 ? String(dailyRatePerKg) : ''
     if (prevBaseRateRef.current !== nextStr) {
       const oldStr = prevBaseRateRef.current
       prevBaseRateRef.current = nextStr
@@ -181,7 +181,7 @@ export default function CreateBillView({
         id: newId,
         itemName: '',
         quantityKg: '10',
-        originalRatePerKg: String(dailyRatePerKg || 280),
+        originalRatePerKg: dailyRatePerKg > 0 ? String(dailyRatePerKg) : '',
         discountPerKg: String(effectiveDefaultDiscount),
       },
     ])
@@ -498,7 +498,7 @@ export default function CreateBillView({
                 2. Chicken Items — Manual Entry
               </h3>
               <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[#0b192c] border border-slate-200 text-[10px] font-black">
-                Today Paper Rate: {formatINR(dailyRatePerKg || 280)}/KG
+                Today Paper Rate: {dailyRatePerKg > 0 ? `${formatINR(dailyRatePerKg)}/KG` : 'Not set yet'}
               </span>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">
@@ -609,7 +609,7 @@ export default function CreateBillView({
                       min="0.01"
                       value={row.originalRatePerKg}
                       onChange={(e) => handleLineChange(idx, 'originalRatePerKg', e.target.value)}
-                      placeholder="280"
+                      placeholder="0.00"
                       className={`w-full px-3 py-2.5 bg-white rounded-xl font-bold text-[#0b192c] focus:outline-none focus:ring-2 ${
                         invalidTargetId === `bill-item-rate-${idx}`
                           ? 'border-2 border-red-500 ring-2 ring-red-200 focus:ring-red-600'

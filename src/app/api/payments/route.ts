@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/route-guard'
-import { listPayments, recordPayment, submitHotelPayment } from '@/lib/sqlite'
+import { isUsingSupabase, listPayments, recordPayment, submitHotelPayment } from '@/lib/db'
+import { uploadReceiptToStorage } from '@/lib/supabase'
 import { PaymentApprovalStatus, PaymentMode } from '@/types'
 
-const RECEIPTS_DIR = path.join(process.cwd(), 'data', 'receipts')
 const MAX_RECEIPT_BYTES = 5 * 1024 * 1024 // 5 MB
 const ALLOWED_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.pdf'])
 const MIME_TO_EXT: Record<string, string> = {
@@ -15,6 +16,26 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/jpg': '.jpg',
   'image/webp': '.webp',
   'application/pdf': '.pdf',
+}
+const EXT_TO_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+}
+
+function resolveLocalReceiptsDir(): string {
+  const isServerless = Boolean(
+    process.env.VERCEL ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NETLIFY ||
+      process.env.NOW_REGION
+  )
+  if (isServerless) {
+    return path.join(os.tmpdir(), 'chicken-shop-receipts')
+  }
+  return path.join(process.cwd(), 'data', 'receipts')
 }
 
 async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; receiptName: string }> {
@@ -33,14 +54,19 @@ async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; re
     throw new Error('Receipt must be a PNG, JPG, WEBP image, or PDF document.')
   }
 
-  if (!fs.existsSync(RECEIPTS_DIR)) {
-    fs.mkdirSync(RECEIPTS_DIR, { recursive: true })
-  }
-
   const safeFilename = `rcpt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`
-  const targetPath = path.join(RECEIPTS_DIR, safeFilename)
   const buf = Buffer.from(await file.arrayBuffer())
-  fs.writeFileSync(targetPath, buf)
+  const contentType = EXT_TO_MIME[ext] || file.type || 'application/octet-stream'
+
+  if (isUsingSupabase()) {
+    await uploadReceiptToStorage(safeFilename, buf, contentType)
+  } else {
+    const dir = resolveLocalReceiptsDir()
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true })
+    }
+    fs.writeFileSync(path.join(dir, safeFilename), buf)
+  }
 
   return {
     receiptUrl: `/api/payments/receipts/${safeFilename}`,
@@ -49,7 +75,7 @@ async function saveUploadedReceipt(file: File): Promise<{ receiptUrl: string; re
 }
 
 export async function GET(req: NextRequest) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
@@ -62,7 +88,7 @@ export async function GET(req: NextRequest) {
         ? (statusParam as PaymentApprovalStatus)
         : undefined
 
-    const payments = listPayments({
+    const payments = await listPayments({
       hotelId: enforcedHotelId,
       billId: sp.get('billId') || undefined,
       approvalStatus,
@@ -74,7 +100,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -120,12 +146,11 @@ export async function POST(req: NextRequest) {
       notes = body.notes ? String(body.notes) : undefined
     }
 
-    // Rule 1 & 2: Hotels submit payments strictly under their own account with Pending status
     if (user.role === 'hotel') {
       if (!user.hotelId) {
         return NextResponse.json({ error: 'Hotel account is not linked to a hotel record.' }, { status: 403 })
       }
-      const payment = submitHotelPayment({
+      const payment = await submitHotelPayment({
         hotelId: user.hotelId,
         amount,
         paymentDate,
@@ -139,8 +164,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, payment, payments: [payment] }, { status: 201 })
     }
 
-    // Shop Owner direct receipt recording (confirmed immediately)
-    const payments = recordPayment({
+    const payments = await recordPayment({
       hotelId,
       billId,
       amount,

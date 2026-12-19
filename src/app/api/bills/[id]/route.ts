@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
-import { deleteBill, getBillById } from '@/lib/sqlite'
+import { deleteBill, getBillById } from '@/lib/db'
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = requireAuth(req)
+  const user = await requireAuth(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { id } = await params
-  const bill = getBillById(id)
+  const bill = await getBillById(id)
   if (!bill) return NextResponse.json({ error: 'Bill not found' }, { status: 404 })
 
   if (user.role === 'hotel' && bill.hotelId !== user.hotelId) {
@@ -18,9 +18,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = requireOwner(req)
+  const user = await requireOwner(req)
   if (!user) {
-    const auth = requireAuth(req)
+    const auth = await requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner permission required' : 'Unauthorized' },
       { status: auth ? 403 : 401 }
@@ -28,7 +28,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   }
 
   const { id } = await params
-  const deleted = deleteBill(id)
+  const deleted = await deleteBill(id)
   if (!deleted) return NextResponse.json({ error: 'Bill not found' }, { status: 404 })
   return NextResponse.json({ success: true })
 }

@@ -13,6 +13,7 @@ import ReportsView from '@/components/reports/ReportsView'
 import HotelPortalView from '@/components/portal/HotelPortalView'
 import InvoiceModal from '@/components/billing/InvoiceModal'
 import BrandFooter from '@/components/branding/BrandFooter'
+import { getSafeBrowserClient, resetBrowserClient } from '@/utils/supabase/client'
 import {
   DEFAULT_SHOP_ADDRESS,
   DEFAULT_SHOP_CONTACT,
@@ -177,10 +178,68 @@ export default function App() {
     [user]
   )
 
-  // 3. Initial load + Real-time Server-Sent Events (SSE) for Daily Chicken Rate & Payments
+  // 3. Initial load + Supabase Realtime & Server-Sent Events (SSE) for Daily Paper Rate & Payments
   useEffect(() => {
     if (!user) return
     fetchAllData()
+
+    let cancelled = false
+    const sbClient = getSafeBrowserClient()
+    let sbChannel: any = null
+
+    if (sbClient) {
+      ;(async () => {
+        try {
+          const { data: sessionData } = await sbClient.auth.getSession()
+          if (cancelled) return
+          if (sessionData?.session?.access_token) {
+            sbClient.realtime.setAuth(sessionData.session.access_token)
+          }
+
+          sbChannel = sbClient
+            .channel(`cluckledger_realtime_${user.id}`)
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'daily_rates' },
+              (payload) => {
+                const row = payload.new as any
+                if (row && typeof row.rate_paise !== 'undefined') {
+                  setDailyRate({
+                    ratePerKg: Math.round(Number(row.rate_paise)) / 100,
+                    updatedAt: row.updated_at || new Date().toISOString(),
+                    updatedByName: row.updated_by_name || 'Shop Owner',
+                  })
+                }
+                fetchAllData({ silent: true })
+              }
+            )
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'bills' },
+              () => {
+                fetchAllData({ silent: true })
+              }
+            )
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'payments' },
+              () => {
+                fetchAllData({ silent: true })
+              }
+            )
+            .on(
+              'postgres_changes',
+              { event: '*', schema: 'public', table: 'hotels' },
+              () => {
+                fetchAllData({ silent: true })
+              }
+            )
+            .subscribe()
+        } catch (err) {
+          console.warn('Supabase Realtime subscription error:', err)
+        }
+      })()
+    }
 
     const es = new EventSource('/api/rate/stream')
     const onRateUpdate = (ev: MessageEvent) => {
@@ -197,12 +256,16 @@ export default function App() {
     es.addEventListener('rate', onRateUpdate)
     es.addEventListener('payment', onPaymentOrBillUpdate)
 
-    // Fallback sync every 20s for bills/payments
+    // Fallback sync every 20s
     const interval = setInterval(() => {
       fetchAllData({ silent: true })
     }, 20000)
 
     return () => {
+      cancelled = true
+      if (sbClient && sbChannel) {
+        sbClient.removeChannel(sbChannel).catch(() => {})
+      }
       es.removeEventListener('rate', onRateUpdate)
       es.removeEventListener('payment', onPaymentOrBillUpdate)
       es.close()
@@ -251,6 +314,10 @@ export default function App() {
   const handleLogout = async () => {
     if (!confirm('Are you sure you want to log out?')) return
     await fetch('/api/auth/logout', { method: 'POST' })
+    try {
+      await getSafeBrowserClient()?.auth.signOut()
+    } catch {}
+    resetBrowserClient()
     setUser(null)
     setSummary(null)
     setHotelSummary(null)
@@ -337,7 +404,7 @@ export default function App() {
 
   const pendingApprovalsCount = payments.filter((p) => p.approvalStatus === 'Pending').length
   const pendingBillsCount = pendingApprovalsCount
-  const effectiveDailyRatePerKg = dailyRate?.ratePerKg ?? summary?.dailyRate?.ratePerKg ?? 280
+  const effectiveDailyRatePerKg = dailyRate?.ratePerKg ?? summary?.dailyRate?.ratePerKg ?? 0
 
   return (
     <div className="print-root min-h-screen bg-[#f4f7fb] flex flex-col">
