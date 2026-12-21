@@ -1,7 +1,8 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
+  BellRing,
   CheckCircle2,
   Clock,
   Tag,
@@ -122,6 +123,38 @@ export default function HotelPortalView({
 
   // Receipt Preview
   const [previewPayment, setPreviewPayment] = useState<PaymentRecord | null>(null)
+
+  // Live Paper Rate Change Pop-Up Notification (auto-dismisses after 7s, never duplicates)
+  const watchedRate = dailyRate || hotelSummary?.dailyRate || null
+  const [ratePopup, setRatePopup] = useState<{ ratePerKg: number; updatedAt: string } | null>(null)
+  const initialRateCapturedRef = useRef(false)
+  const lastNotifiedKeyRef = useRef('')
+  const lastRateValueRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!watchedRate || !watchedRate.ratePerKg || watchedRate.ratePerKg <= 0) return
+    const key = `${watchedRate.ratePerKg}|${watchedRate.updatedAt || ''}`
+    if (!initialRateCapturedRef.current) {
+      initialRateCapturedRef.current = true
+      lastNotifiedKeyRef.current = key
+      lastRateValueRef.current = watchedRate.ratePerKg
+      return
+    }
+    if (key === lastNotifiedKeyRef.current) return
+    if (watchedRate.ratePerKg === lastRateValueRef.current) {
+      lastNotifiedKeyRef.current = key
+      return
+    }
+    lastNotifiedKeyRef.current = key
+    lastRateValueRef.current = watchedRate.ratePerKg
+    setRatePopup({ ratePerKg: watchedRate.ratePerKg, updatedAt: watchedRate.updatedAt })
+  }, [watchedRate?.ratePerKg, watchedRate?.updatedAt])
+
+  useEffect(() => {
+    if (!ratePopup) return
+    const timer = setTimeout(() => setRatePopup(null), 7000)
+    return () => clearTimeout(timer)
+  }, [ratePopup])
 
   const openSubmitModal = () => {
     setPayAmount(
@@ -286,6 +319,46 @@ export default function HotelPortalView({
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
+      {/* Live Paper Rate Update Pop-Up Notification */}
+      {ratePopup && (
+        <div
+          id="hotel-rate-update-popup"
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 right-4 left-4 sm:left-auto sm:max-w-md z-50 bg-[#0b192c] text-white rounded-2xl border border-red-500/40 shadow-2xl p-4 flex items-start gap-3 animate-in fade-in slide-in-from-top-3 duration-200"
+        >
+          <div className="w-10 h-10 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+            <BellRing className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-red-400">
+                Today&apos;s Paper Rate Updated
+              </span>
+              {ratePopup.updatedAt && (
+                <span className="text-[10px] text-slate-400 font-medium">
+                  {formatTimeIST(ratePopup.updatedAt)}
+                </span>
+              )}
+            </div>
+            <p className="text-sm font-bold text-white leading-snug">
+              Paper rate updated: ₹
+              {Number.isInteger(ratePopup.ratePerKg)
+                ? ratePopup.ratePerKg
+                : ratePopup.ratePerKg.toFixed(2)}{' '}
+              per kg, effective today.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRatePopup(null)}
+            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 shrink-0"
+            aria-label="Close rate notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Supplying Chicken Shop Brand Strip (Same Identity on Every Hotel Dashboard) */}
       <div className="bg-white rounded-2xl border border-slate-200 px-5 py-3.5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-center gap-3.5 min-w-0">
