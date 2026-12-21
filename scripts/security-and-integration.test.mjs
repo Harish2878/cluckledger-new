@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import * as webpush from 'web-push'
 
 const __filename = fileURLToPath(import.meta.url)
 const PROJECT_ROOT = path.resolve(path.dirname(__filename), '..')
@@ -28,6 +29,7 @@ const adminPass = `Adm_${crypto.randomBytes(12).toString('hex')}`
 const sessionSecret = crypto.randomBytes(48).toString('hex')
 const hotelAPass = `HtlA_${crypto.randomBytes(8).toString('hex')}`
 const hotelBPass = `HtlB_${crypto.randomBytes(8).toString('hex')}`
+const testVapidKeys = webpush.generateVAPIDKeys()
 
 // Minimal valid 1x1 PNG binary
 const VALID_PNG_BUFFER = Buffer.from(
@@ -74,6 +76,9 @@ function startServer() {
       SESSION_SECRET: sessionSecret,
       INITIAL_ADMIN_PASSWORD: adminPass,
       ALLOW_DEV_RESET_CODE: 'false',
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: testVapidKeys.publicKey,
+      VAPID_PRIVATE_KEY: testVapidKeys.privateKey,
+      VAPID_SUBJECT: 'mailto:test@chickenshop.in',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -596,6 +601,220 @@ async function run() {
         (await fetch(`${BASE_URL}${receiptUrl}`, { headers: { Cookie: hotelBCookie } })).status,
         403
       )
+    })
+
+    await test('Android/Web Push device registration supports multi-device per hotel, deduplicates, dispatches on rate change only, and isolates tenants', async () => {
+      assert.equal((await fetch(`${BASE_URL}/api/push/status`)).status, 401)
+
+      const fakeP256dh = Buffer.from(crypto.randomBytes(65)).toString('base64url')
+      const fakeAuth = Buffer.from(crypto.randomBytes(16)).toString('base64url')
+      const epA1 = 'https://fcm.googleapis.com/fcm/send/test-hotel-a-device-1'
+      const epA2 = 'https://fcm.googleapis.com/fcm/send/test-hotel-a-device-2'
+      const epB1 = 'https://fcm.googleapis.com/fcm/send/test-hotel-b-device-1'
+
+      // Reject non-HTTPS endpoint
+      const badEp = await fetch(`${BASE_URL}/api/push/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+        body: JSON.stringify({
+          endpoint: 'http://insecure.example/push',
+          keys: { p256dh: fakeP256dh, auth: fakeAuth },
+        }),
+      })
+      assert.equal(badEp.status, 400)
+
+      // Owner can register an owner push device (isolated from hotel rate alerts)
+      const epOwner = 'https://fcm.googleapis.com/fcm/send/test-owner-device-1'
+      const ownerSub = await fetch(`${BASE_URL}/api/push/subscribe`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          endpoint: epOwner,
+          keys: { p256dh: fakeP256dh, auth: fakeAuth },
+          deviceLabel: 'Owner Android',
+        }),
+      })
+      assert.equal(ownerSub.status, 201)
+
+      // Register 2 Android devices for Hotel A + duplicate re-register of device 1
+      for (const ep of [epA1, epA2, epA1]) {
+        const res = await fetch(`${BASE_URL}/api/push/subscribe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+          body: JSON.stringify({
+            endpoint: ep,
+            keys: { p256dh: fakeP256dh, auth: fakeAuth },
+            deviceLabel: 'Android Phone',
+          }),
+        })
+        assert.equal(res.status, 201)
+      }
+
+      // Register 1 device for Hotel B
+      const resB = await fetch(`${BASE_URL}/api/push/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: hotelBCookie },
+        body: JSON.stringify({
+          endpoint: epB1,
+          keys: { p256dh: fakeP256dh, auth: fakeAuth },
+        }),
+      })
+      assert.equal(resB.status, 201)
+
+      const statusA = await (
+        await fetch(`${BASE_URL}/api/push/status?endpoint=${encodeURIComponent(epA1)}`, {
+          headers: { Cookie: hotelACookie },
+        })
+      ).json()
+      assert.equal(statusA.subscribedThisDevice, true)
+      assert.equal(statusA.activeDeviceCount, 2)
+
+      // Shop Owner updates rate -> targets all 3 active devices
+      const rateChange = await fetch(`${BASE_URL}/api/rate`, {
+        method: 'PUT',
+        headers: ownerHeaders,
+        body: JSON.stringify({ ratePerKg: 325 }),
+      })
+      assert.equal(rateChange.status, 200)
+      const rcData = await rateChange.json()
+      assert.equal(rcData.pushDelivery.configured, true)
+      assert.equal(rcData.pushDelivery.skippedDuplicate, false)
+      assert.equal(rcData.pushDelivery.targeted, 3)
+
+      // Submitting the exact same rate again skips duplicate push notifications
+      const sameRate = await fetch(`${BASE_URL}/api/rate`, {
+        method: 'PUT',
+        headers: ownerHeaders,
+        body: JSON.stringify({ ratePerKg: 325 }),
+      })
+      assert.equal(sameRate.status, 200)
+      const srData = await sameRate.json()
+      assert.equal(srData.pushDelivery.skippedDuplicate, true)
+      assert.equal(srData.pushDelivery.targeted, 0)
+
+      // Hotel B cannot delete Hotel A's subscription
+      const crossDel = await (
+        await fetch(`${BASE_URL}/api/push/subscribe`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', Cookie: hotelBCookie },
+          body: JSON.stringify({ endpoint: epA1 }),
+        })
+      ).json()
+      assert.equal(crossDel.removed, false)
+
+      // Hotel A can unregister its own device
+      const ownDel = await (
+        await fetch(`${BASE_URL}/api/push/subscribe`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+          body: JSON.stringify({ endpoint: epA1 }),
+        })
+      ).json()
+      assert.equal(ownDel.removed, true)
+    })
+
+    await test('Hotel order requests allow 30-min edits, enforce lock after review/expiry, and let Owner adjust final qty', async () => {
+      // Create order as Hotel A
+      const createRes = await fetch(`${BASE_URL}/api/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+        body: JSON.stringify({
+          orderDate: '2026-12-21',
+          items: [{ itemName: 'Skinless Chicken', requestedQuantityKg: 15 }],
+          notes: 'Morning delivery',
+        }),
+      })
+      assert.equal(createRes.status, 201)
+      const created = (await createRes.json()).order
+      assert.equal(created.status, 'Submitted')
+      assert.equal(created.isLocked, false)
+      assert.ok(created.remainingEditSeconds > 1700 && created.remainingEditSeconds <= 1800)
+
+      // Hotel A edits within 30-minute window — original 30-min deadline must NOT restart
+      const editRes = await fetch(`${BASE_URL}/api/orders/${created.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+        body: JSON.stringify({
+          items: [{ itemName: 'Skinless Chicken', requestedQuantityKg: 18 }],
+          notes: 'Updated before 30m',
+        }),
+      })
+      assert.equal(editRes.status, 200)
+      const edited = (await editRes.json()).order
+      assert.equal(edited.items[0].requestedQuantityKg, 18)
+      assert.equal(edited.submittedAt, created.submittedAt)
+      assert.equal(edited.editDeadlineAt, created.editDeadlineAt)
+
+      // GET /api/orders includes serverNow for server-clock countdown
+      const listRes = await (await fetch(`${BASE_URL}/api/orders`, { headers: { Cookie: hotelACookie } })).json()
+      assert.ok(listRes.serverNow, 'serverNow must be returned')
+
+      // Hotel B cannot read or edit Hotel A's order
+      assert.equal(
+        (await fetch(`${BASE_URL}/api/orders/${created.id}`, { headers: { Cookie: hotelBCookie } })).status,
+        403
+      )
+
+      // Hotel A cannot self-adjust final qty via PATCH
+      assert.equal(
+        (
+          await fetch(`${BASE_URL}/api/orders/${created.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+            body: JSON.stringify({ items: [{ id: edited.items[0].id, finalQuantityKg: 99 }] }),
+          })
+        ).status,
+        403
+      )
+
+      // Owner adjusts final quantity and locks order
+      const revRes = await fetch(`${BASE_URL}/api/orders/${created.id}`, {
+        method: 'PATCH',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          items: [{ id: edited.items[0].id, finalQuantityKg: 17.5 }],
+          status: 'Locked',
+        }),
+      })
+      assert.equal(revRes.status, 200)
+      const reviewed = (await revRes.json()).order
+      assert.equal(reviewed.status, 'Locked')
+      assert.equal(reviewed.isLocked, true)
+      assert.equal(reviewed.items[0].requestedQuantityKg, 18)
+      assert.equal(reviewed.items[0].finalQuantityKg, 17.5)
+
+      // Hotel A cannot edit or cancel after lock
+      const lockedEdit = await fetch(`${BASE_URL}/api/orders/${created.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+        body: JSON.stringify({
+          items: [{ itemName: 'Skinless Chicken', requestedQuantityKg: 25 }],
+        }),
+      })
+      assert.equal(lockedEdit.status, 403)
+
+      const lockedCancel = await fetch(`${BASE_URL}/api/orders/${created.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: hotelACookie },
+      })
+      assert.equal(lockedCancel.status, 403)
+
+      // Hotel A can cancel an open order within the 30-minute window
+      const open2 = (
+        await (
+          await fetch(`${BASE_URL}/api/orders`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: hotelACookie },
+            body: JSON.stringify({ items: [{ itemName: 'Boneless', requestedQuantityKg: 5 }] }),
+          })
+        ).json()
+      ).order
+      const cancelOk = await fetch(`${BASE_URL}/api/orders/${open2.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: hotelACookie },
+      })
+      assert.equal(cancelOk.status, 200)
+      assert.equal((await cancelOk.json()).order.status, 'Cancelled')
     })
 
     await test('Path traversal attempt on receipt download endpoint is rejected', async () => {

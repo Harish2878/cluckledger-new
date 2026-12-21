@@ -14,10 +14,14 @@ import {
   HotelReportRow,
   HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
+  OrderRequest,
+  OrderRequestItem,
+  OrderRequestStatus,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
   PaymentStatus,
+  PushSubscriptionRecord,
   ReportData,
   User,
   UserRole,
@@ -1968,4 +1972,517 @@ export async function supabaseGetHotelWhatsappSummary(
     outstandingBalance: paiseToRupees(outstandingPaise),
     advanceCredit: paiseToRupees(advanceCreditPaise),
   }
+}
+
+function mapSupabasePushRow(r: any): PushSubscriptionRecord {
+  return {
+    id: r.id,
+    hotelId: r.hotel_id || null,
+    userId: r.user_id || null,
+    targetRole: r.target_role === 'owner' ? 'owner' : 'hotel',
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+    deviceLabel: r.device_label || 'Android / Web Browser',
+    userAgent: r.user_agent || '',
+    isActive: Boolean(r.is_active),
+    lastNotifiedRateId: r.last_notified_rate_id || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }
+}
+
+export async function supabaseUpsertPushSubscription(input: {
+  hotelId: string | null
+  userId?: string | null
+  targetRole?: UserRole
+  endpoint: string
+  p256dh: string
+  auth: string
+  deviceLabel?: string
+  userAgent?: string
+}): Promise<PushSubscriptionRecord> {
+  const sb = getSupabaseAdmin()
+  const now = new Date().toISOString()
+  const role: UserRole = input.targetRole === 'owner' ? 'owner' : 'hotel'
+  const { data: existing } = await sb
+    .from('push_subscriptions')
+    .select('id')
+    .eq('endpoint', input.endpoint)
+    .maybeSingle()
+
+  if (existing) {
+    const updated = mustData(
+      await sb
+        .from('push_subscriptions')
+        .update({
+          hotel_id: input.hotelId,
+          user_id: input.userId || null,
+          target_role: role,
+          p256dh: input.p256dh,
+          auth: input.auth,
+          device_label: input.deviceLabel || 'Android / Web Browser',
+          user_agent: input.userAgent || '',
+          is_active: true,
+          updated_at: now,
+        })
+        .eq('id', existing.id)
+        .select('*')
+        .single(),
+      'push.upsert.update'
+    )
+    return mapSupabasePushRow(updated)
+  }
+
+  const id = `push_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+  const inserted = mustData(
+    await sb
+      .from('push_subscriptions')
+      .insert({
+        id,
+        hotel_id: input.hotelId,
+        user_id: input.userId || null,
+        target_role: role,
+        endpoint: input.endpoint,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        device_label: input.deviceLabel || 'Android / Web Browser',
+        user_agent: input.userAgent || '',
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      })
+      .select('*')
+      .single(),
+    'push.upsert.insert'
+  )
+  return mapSupabasePushRow(inserted)
+}
+
+export async function supabaseRemovePushSubscription(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint: string
+): Promise<boolean> {
+  const sb = getSupabaseAdmin()
+  let q = sb.from('push_subscriptions').delete({ count: 'exact' }).eq('endpoint', endpoint)
+  if (actor.role === 'owner') {
+    q = q.eq('target_role', 'owner')
+  } else {
+    q = q.eq('target_role', 'hotel').eq('hotel_id', actor.hotelId || '')
+  }
+  const { error, count } = await q
+  if (error) throw new Error(`[Supabase:push.remove] ${error.message}`)
+  return Number(count || 0) > 0
+}
+
+export async function supabaseGetPushStatusForUser(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint?: string
+): Promise<{ subscribedThisDevice: boolean; activeDeviceCount: number }> {
+  try {
+    const sb = getSupabaseAdmin()
+    let q = sb
+      .from('push_subscriptions')
+      .select('id, endpoint')
+      .eq('is_active', true)
+      .eq('target_role', actor.role === 'owner' ? 'owner' : 'hotel')
+    if (actor.role !== 'owner') {
+      q = q.eq('hotel_id', actor.hotelId || '')
+    }
+    const { data, error } = await q
+    if (error || !data) {
+      return { subscribedThisDevice: false, activeDeviceCount: 0 }
+    }
+    const subscribedThisDevice = endpoint
+      ? data.some((r) => r.endpoint === endpoint)
+      : false
+    return {
+      subscribedThisDevice,
+      activeDeviceCount: data.length,
+    }
+  } catch {
+    return { subscribedThisDevice: false, activeDeviceCount: 0 }
+  }
+}
+
+export async function supabaseListActivePushSubscriptions(
+  targetRole?: UserRole
+): Promise<PushSubscriptionRecord[]> {
+  try {
+    const sb = getSupabaseAdmin()
+    let q = sb
+      .from('push_subscriptions')
+      .select('*')
+      .eq('is_active', true)
+      .order('created_at', { ascending: true })
+    if (targetRole) {
+      q = q.eq('target_role', targetRole)
+    }
+    const { data, error } = await q
+    if (error || !data) return []
+    return data.map(mapSupabasePushRow)
+  } catch {
+    return []
+  }
+}
+
+export async function supabaseMarkPushSubscriptionsNotified(
+  subscriptionIds: string[],
+  rateHistoryId: string
+): Promise<void> {
+  if (subscriptionIds.length === 0) return
+  try {
+    const sb = getSupabaseAdmin()
+    await sb
+      .from('push_subscriptions')
+      .update({
+        last_notified_rate_id: rateHistoryId,
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', subscriptionIds)
+  } catch {
+    // Best-effort tracking
+  }
+}
+
+export async function supabaseDeactivatePushSubscription(endpoint: string): Promise<void> {
+  try {
+    const sb = getSupabaseAdmin()
+    await sb.from('push_subscriptions').delete().eq('endpoint', endpoint)
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+const ORDER_EDIT_WINDOW_MS = 30 * 60 * 1000
+
+function mapSupabaseOrderRow(r: any, itemRows: any[]): OrderRequest {
+  const items: OrderRequestItem[] = itemRows.map((it) => ({
+    id: it.id,
+    orderId: it.order_id,
+    itemNo: Number(it.item_no),
+    itemName: it.item_name,
+    requestedQuantityKg: gramsToKg(Number(it.requested_quantity_grams)),
+    finalQuantityKg: gramsToKg(Number(it.final_quantity_grams)),
+  }))
+  const deadlineMs = new Date(r.edit_deadline_at).getTime()
+  const remainingMs = Math.max(0, deadlineMs - Date.now())
+  const isLocked = r.status !== 'Submitted' || remainingMs <= 0
+
+  return {
+    id: r.id,
+    orderNo: r.order_no,
+    hotelId: r.hotel_id,
+    hotelName: r.hotel_name,
+    orderDate: r.order_date,
+    status: r.status as OrderRequestStatus,
+    notes: r.notes || undefined,
+    submittedAt: r.submitted_at,
+    editDeadlineAt: r.edit_deadline_at,
+    lockedAt: r.locked_at || null,
+    reviewedByName: r.reviewed_by_name || null,
+    reviewedAt: r.reviewed_at || null,
+    items,
+    isLocked,
+    remainingEditSeconds: isLocked ? 0 : Math.ceil(remainingMs / 1000),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }
+}
+
+export async function supabaseListOrderRequests(hotelId?: string): Promise<OrderRequest[]> {
+  try {
+    const sb = getSupabaseAdmin()
+    let q = sb
+      .from('order_requests')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (hotelId) q = q.eq('hotel_id', hotelId)
+    const { data: rows, error } = await q
+    if (error || !rows || rows.length === 0) return []
+
+    const orderIds = rows.map((r) => r.id)
+    const items =
+      mustData(
+        await sb
+          .from('order_request_items')
+          .select('*')
+          .in('order_id', orderIds)
+          .order('item_no', { ascending: true }),
+        'listOrders.items'
+      ) || []
+
+    const byOrder = new Map<string, any[]>()
+    for (const it of items) {
+      const arr = byOrder.get(it.order_id) || []
+      arr.push(it)
+      byOrder.set(it.order_id, arr)
+    }
+
+    return rows.map((r) => mapSupabaseOrderRow(r, byOrder.get(r.id) || []))
+  } catch {
+    return []
+  }
+}
+
+export async function supabaseGetOrderRequestById(id: string): Promise<OrderRequest | null> {
+  const sb = getSupabaseAdmin()
+  const { data: row } = await sb.from('order_requests').select('*').eq('id', id).maybeSingle()
+  if (!row) return null
+  const items =
+    mustData(
+      await sb
+        .from('order_request_items')
+        .select('*')
+        .eq('order_id', id)
+        .order('item_no', { ascending: true }),
+      'getOrder.items'
+    ) || []
+  return mapSupabaseOrderRow(row, items)
+}
+
+export async function supabaseCreateOrderRequest(input: {
+  hotelId: string
+  orderDate?: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): Promise<OrderRequest> {
+  const sb = getSupabaseAdmin()
+  const { data: hotel } = await sb
+    .from('hotels')
+    .select('id, name')
+    .eq('id', input.hotelId)
+    .maybeSingle()
+  if (!hotel) throw new Error('Hotel account not found.')
+  if (!input.items || input.items.length === 0 || input.items.length > 50) {
+    throw new Error('Order must contain between 1 and 50 items.')
+  }
+
+  const nowDate = new Date()
+  const nowIso = nowDate.toISOString()
+  const deadlineIso = new Date(nowDate.getTime() + ORDER_EDIT_WINDOW_MS).toISOString()
+  const orderDate = input.orderDate || getISTDate(0)
+  const id = `ord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const orderNo = `ORD-${orderDate.replace(/-/g, '').slice(2)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+
+  const itemInserts = input.items.map((it, idx) => {
+    const name = String(it.itemName || '').trim()
+    const qtyKg = Number(it.requestedQuantityKg)
+    if (!name) throw new Error(`Item #${idx + 1} name is required.`)
+    if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+      throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG.`)
+    }
+    const grams = kgToGrams(qtyKg)
+    return {
+      id: `${id}_it_${idx + 1}`,
+      order_id: id,
+      item_no: idx + 1,
+      item_name: name,
+      requested_quantity_grams: grams,
+      final_quantity_grams: grams,
+    }
+  })
+
+  mustOk(
+    await sb.from('order_requests').insert({
+      id,
+      order_no: orderNo,
+      hotel_id: hotel.id,
+      hotel_name: hotel.name,
+      order_date: orderDate,
+      status: 'Submitted',
+      notes: input.notes?.trim() || null,
+      submitted_at: nowIso,
+      edit_deadline_at: deadlineIso,
+      created_at: nowIso,
+      updated_at: nowIso,
+    }),
+    'createOrder.header'
+  )
+
+  const itemRes = await sb.from('order_request_items').insert(itemInserts)
+  if (itemRes.error) {
+    await sb.from('order_requests').delete().eq('id', id)
+    throw new Error(`[Supabase:createOrder.items] ${itemRes.error.message}`)
+  }
+
+  const created = await supabaseGetOrderRequestById(id)
+  if (!created) throw new Error('Order retrieval failed after creation')
+
+  broadcastPaymentUpdate({
+    type: 'order_submitted',
+    hotelId: hotel.id,
+    updatedAt: nowIso,
+  })
+  return created
+}
+
+export async function supabaseUpdateOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): Promise<OrderRequest> {
+  const sb = getSupabaseAdmin()
+  const { data: existing } = await sb
+    .from('order_requests')
+    .select('*')
+    .eq('id', input.orderId)
+    .maybeSingle()
+  if (!existing) throw new Error('Order request not found.')
+  if (existing.hotel_id !== input.hotelId) {
+    throw new Error('Forbidden: You can only edit your own order requests.')
+  }
+  if (existing.status !== 'Submitted' || Date.now() > new Date(existing.edit_deadline_at).getTime()) {
+    throw new Error('Order request is locked and can no longer be edited.')
+  }
+  if (!input.items || input.items.length === 0 || input.items.length > 50) {
+    throw new Error('Order must contain between 1 and 50 items.')
+  }
+
+  const itemInserts = input.items.map((it, idx) => {
+    const name = String(it.itemName || '').trim()
+    const qtyKg = Number(it.requestedQuantityKg)
+    if (!name) throw new Error(`Item #${idx + 1} name is required.`)
+    if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+      throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG.`)
+    }
+    const grams = kgToGrams(qtyKg)
+    return {
+      id: `${existing.id}_it_${idx + 1}`,
+      order_id: existing.id,
+      item_no: idx + 1,
+      item_name: name,
+      requested_quantity_grams: grams,
+      final_quantity_grams: grams,
+    }
+  })
+
+  const nowIso = new Date().toISOString()
+  mustOk(
+    await sb
+      .from('order_requests')
+      .update({ notes: input.notes?.trim() || null, updated_at: nowIso })
+      .eq('id', existing.id),
+    'updateOrder.header'
+  )
+  await sb.from('order_request_items').delete().eq('order_id', existing.id)
+  mustOk(await sb.from('order_request_items').insert(itemInserts), 'updateOrder.items')
+
+  const updated = await supabaseGetOrderRequestById(existing.id)
+  if (!updated) throw new Error('Order retrieval failed after update')
+
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return updated
+}
+
+export async function supabaseReviewOrderRequestByOwner(input: {
+  orderId: string
+  actor: User
+  items: { id: string; finalQuantityKg: number }[]
+  status?: OrderRequestStatus
+  notes?: string
+}): Promise<OrderRequest> {
+  if (input.actor.role !== 'owner') {
+    throw new Error('Only Shop Owner can adjust final order quantities.')
+  }
+  const sb = getSupabaseAdmin()
+  const { data: existing } = await sb
+    .from('order_requests')
+    .select('*')
+    .eq('id', input.orderId)
+    .maybeSingle()
+  if (!existing) throw new Error('Order request not found.')
+
+  const nowIso = new Date().toISOString()
+  const nextStatus: OrderRequestStatus =
+    input.status === 'Completed' ? 'Completed' : 'Locked'
+
+  for (const it of input.items) {
+    const qtyKg = Number(it.finalQuantityKg)
+    if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+      throw new Error('Final quantity must be between 0.001 and 10,000 KG.')
+    }
+    mustOk(
+      await sb
+        .from('order_request_items')
+        .update({ final_quantity_grams: kgToGrams(qtyKg) })
+        .eq('id', it.id)
+        .eq('order_id', existing.id),
+      'reviewOrder.item'
+    )
+  }
+
+  mustOk(
+    await sb
+      .from('order_requests')
+      .update({
+        status: nextStatus,
+        locked_at: existing.locked_at || nowIso,
+        reviewed_by_name: input.actor.fullName || 'Shop Owner',
+        reviewed_at: nowIso,
+        notes: input.notes !== undefined ? input.notes.trim() || null : existing.notes,
+        updated_at: nowIso,
+      })
+      .eq('id', existing.id),
+    'reviewOrder.header'
+  )
+
+  const updated = await supabaseGetOrderRequestById(existing.id)
+  if (!updated) throw new Error('Order retrieval failed after review')
+
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return updated
+}
+
+export async function supabaseCancelOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+}): Promise<OrderRequest> {
+  const sb = getSupabaseAdmin()
+  const { data: existing } = await sb
+    .from('order_requests')
+    .select('*')
+    .eq('id', input.orderId)
+    .maybeSingle()
+  if (!existing) throw new Error('Order request not found.')
+  if (existing.hotel_id !== input.hotelId) {
+    throw new Error('Forbidden: You can only cancel your own order requests.')
+  }
+  if (existing.status !== 'Submitted' || Date.now() > new Date(existing.edit_deadline_at).getTime()) {
+    throw new Error('Editing deadline expired. Contact the Shop Owner for assistance.')
+  }
+
+  const nowIso = new Date().toISOString()
+  mustOk(
+    await sb
+      .from('order_requests')
+      .update({
+        status: 'Cancelled',
+        locked_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', existing.id)
+      .eq('status', 'Submitted'),
+    'cancelOrder'
+  )
+
+  const cancelled = await supabaseGetOrderRequestById(existing.id)
+  if (!cancelled) throw new Error('Order retrieval failed after cancellation')
+
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return cancelled
 }

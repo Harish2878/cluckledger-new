@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
 import { getDailyRate, getDailyRateHistory, recordAuditLog, updateDailyRate } from '@/lib/db'
+import { dispatchPaperRatePushNotifications } from '@/lib/push'
 import {
   assertSameOrigin,
   checkRateLimit,
@@ -79,8 +80,23 @@ async function handleRateMutation(req: NextRequest) {
       metadata: { ratePerKg: rate.ratePerKg },
     })
     const history = await getDailyRateHistory(15)
+    const latestHist = history[0]
+    const rateChanged = latestHist
+      ? latestHist.previousRatePerKg === null ||
+        latestHist.ratePerKg !== latestHist.previousRatePerKg
+      : true
+
+    let pushDelivery = null
+    if (latestHist) {
+      pushDelivery = await dispatchPaperRatePushNotifications({
+        ratePerKg: rate.ratePerKg,
+        rateHistoryId: latestHist.id,
+        rateChanged,
+      })
+    }
+
     return NextResponse.json(
-      { success: true, rate, history },
+      { success: true, rate, history, pushDelivery },
       { headers: PRIVATE_NO_STORE_HEADERS }
     )
   } catch (err) {

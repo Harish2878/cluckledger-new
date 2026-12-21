@@ -6,6 +6,7 @@ const cspHeader = [
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https://*.supabase.co",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+  "worker-src 'self'",
   "frame-src 'self' blob:",
   "object-src 'self' blob:",
   "frame-ancestors 'self'",
@@ -38,6 +39,13 @@ const nextConfig = {
             value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
           },
           { key: 'X-DNS-Prefetch-Control', value: 'off' },
+        ],
+      },
+      {
+        source: '/sw.js',
+        headers: [
+          { key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' },
+          { key: 'Service-Worker-Allowed', value: '/' },
         ],
       },
       {

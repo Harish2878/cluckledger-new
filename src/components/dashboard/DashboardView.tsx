@@ -21,11 +21,13 @@ import {
   Building2,
   MessageCircle,
 } from 'lucide-react'
-import { Bill, DailyRateHistoryItem, DailyRateInfo, DashboardSummary, PaymentRecord, User } from '@/types'
+import { Bill, DailyRateHistoryItem, DailyRateInfo, DashboardSummary, OrderRequest, PaymentRecord, User } from '@/types'
 import { formatDateIN, formatDateTimeIST, formatINR } from '@/lib/calculations'
 import PendingApprovalsSection from '@/components/payments/PendingApprovalsSection'
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
 import WhatsAppShareModal from '@/components/dashboard/WhatsAppShareModal'
+import OwnerOrderRequestsSection from '@/components/dashboard/OwnerOrderRequestsSection'
+import PushNotificationToggle from '@/components/portal/PushNotificationToggle'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 import {
   APP_CHECKOUT_TAGLINE,
@@ -41,7 +43,9 @@ interface DashboardViewProps {
   summary: DashboardSummary | null
   dailyRate: DailyRateInfo | null
   rateHistory: DailyRateHistoryItem[]
+  orders: OrderRequest[]
   loading: boolean
+  onRefresh: () => void
   onUpdateDailyRate: (ratePerKg: number) => Promise<void>
   onSaveShopInfo: (data: { shopName: string; shopContact: string; shopAddress: string }) => Promise<void>
   onReviewPayment: (paymentId: string, decision: 'Approved' | 'Rejected', rejectionReason?: string) => Promise<void>
@@ -56,7 +60,9 @@ export default function DashboardView({
   summary,
   dailyRate,
   rateHistory,
+  orders,
   loading,
+  onRefresh,
   onUpdateDailyRate,
   onSaveShopInfo,
   onReviewPayment,
@@ -200,6 +206,8 @@ export default function DashboardView({
         </div>
 
         <div className="relative z-10 w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+          <PushNotificationToggle />
+
           <button
             type="button"
             id="btn-share-whatsapp"
@@ -574,6 +582,9 @@ export default function DashboardView({
           </div>
         </div>
       </div>
+
+      {/* Real-Time Hotel Order Requests (Notify Owner & Adjust Final Quantities) */}
+      <OwnerOrderRequestsSection orders={orders} onRefresh={onRefresh} />
 
       {/* Real-Time Pending Hotel Payment Approvals on Owner Dashboard */}
       {summary.pendingPayments.length > 0 && (

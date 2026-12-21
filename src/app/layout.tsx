@@ -6,13 +6,16 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
+  themeColor: '#0b192c',
 }
 
 export const metadata: Metadata = {
   title: `${APP_NAME} — ${APP_TAGLINE}`,
   description: `${APP_NAME} · ${APP_TAGLINE} — ${APP_CHECKOUT_TAGLINE} (${DEFAULT_SHOP_NAME})`,
+  manifest: '/manifest.webmanifest',
   icons: {
     icon: '/images/cluckledger-logo.svg',
+    apple: '/images/chicken-logo.png',
   },
 }
 

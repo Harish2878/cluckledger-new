@@ -16,10 +16,14 @@ import {
   HotelReportRow,
   HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
+  OrderRequest,
+  OrderRequestItem,
+  OrderRequestStatus,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
   PaymentStatus,
+  PushSubscriptionRecord,
   ReportData,
   User,
   UserRole,
@@ -252,6 +256,48 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      hotel_id TEXT,
+      user_id TEXT,
+      target_role TEXT NOT NULL DEFAULT 'hotel',
+      endpoint TEXT UNIQUE NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      device_label TEXT NOT NULL DEFAULT 'Android / Web Browser',
+      user_agent TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_notified_rate_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS order_requests (
+      id TEXT PRIMARY KEY,
+      order_no TEXT UNIQUE NOT NULL,
+      hotel_id TEXT NOT NULL,
+      hotel_name TEXT NOT NULL,
+      order_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Submitted',
+      notes TEXT,
+      submitted_at TEXT NOT NULL,
+      edit_deadline_at TEXT NOT NULL,
+      locked_at TEXT,
+      reviewed_by_name TEXT,
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS order_request_items (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL,
+      item_no INTEGER NOT NULL,
+      item_name TEXT NOT NULL,
+      requested_quantity_grams INTEGER NOT NULL,
+      final_quantity_grams INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_bills_date ON bills(bill_date);
     CREATE INDEX IF NOT EXISTS idx_bills_hotel ON bills(hotel_id);
     CREATE INDEX IF NOT EXISTS idx_bills_status ON bills(payment_status);
@@ -275,6 +321,9 @@ function initSchema(db: DatabaseSync) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_hotel ON users(hotel_id);')
   db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);')
   db.exec('CREATE INDEX IF NOT EXISTS idx_payments_dedup ON payments(hotel_id, amount_paise, payment_date, payment_mode, created_at);')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_push_subs_hotel ON push_subscriptions(hotel_id);')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_order_requests_hotel ON order_requests(hotel_id, created_at);')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_order_request_items_order ON order_request_items(order_id);')
 
   // Safe migration for two-way payment approval & receipt columns on payments table
   const payCols = db.prepare('PRAGMA table_info(payments)').all() as { name: string }[]
@@ -1939,4 +1988,438 @@ export function getHotelWhatsappSummary(
     outstandingBalance: paiseToRupees(outstandingPaise),
     advanceCredit: paiseToRupees(advanceCreditPaise),
   }
+}
+
+function mapPushSubscriptionRow(r: any): PushSubscriptionRecord {
+  return {
+    id: r.id,
+    hotelId: r.hotel_id || null,
+    userId: r.user_id || null,
+    targetRole: r.target_role === 'owner' ? 'owner' : 'hotel',
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+    deviceLabel: r.device_label || 'Android / Web Browser',
+    userAgent: r.user_agent || '',
+    isActive: Boolean(r.is_active),
+    lastNotifiedRateId: r.last_notified_rate_id || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }
+}
+
+export function upsertPushSubscription(input: {
+  hotelId: string | null
+  userId?: string | null
+  targetRole?: UserRole
+  endpoint: string
+  p256dh: string
+  auth: string
+  deviceLabel?: string
+  userAgent?: string
+}): PushSubscriptionRecord {
+  const db = getConnection()
+  const now = new Date().toISOString()
+  const role: UserRole = input.targetRole === 'owner' ? 'owner' : 'hotel'
+  const existing = db
+    .prepare('SELECT id FROM push_subscriptions WHERE endpoint = ?')
+    .get(input.endpoint) as { id: string } | undefined
+
+  if (existing) {
+    db.prepare(
+      `UPDATE push_subscriptions
+       SET hotel_id = ?, user_id = ?, target_role = ?, p256dh = ?, auth = ?, device_label = ?, user_agent = ?, is_active = 1, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      input.hotelId,
+      input.userId || null,
+      role,
+      input.p256dh,
+      input.auth,
+      input.deviceLabel || 'Android / Web Browser',
+      input.userAgent || '',
+      now,
+      existing.id
+    )
+    const updated = db.prepare('SELECT * FROM push_subscriptions WHERE id = ?').get(existing.id)
+    return mapPushSubscriptionRow(updated)
+  }
+
+  const id = `push_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+  db.prepare(
+    `INSERT INTO push_subscriptions
+      (id, hotel_id, user_id, target_role, endpoint, p256dh, auth, device_label, user_agent, is_active, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+  ).run(
+    id,
+    input.hotelId,
+    input.userId || null,
+    role,
+    input.endpoint,
+    input.p256dh,
+    input.auth,
+    input.deviceLabel || 'Android / Web Browser',
+    input.userAgent || '',
+    now,
+    now
+  )
+  const inserted = db.prepare('SELECT * FROM push_subscriptions WHERE id = ?').get(id)
+  return mapPushSubscriptionRow(inserted)
+}
+
+export function removePushSubscription(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint: string
+): boolean {
+  const db = getConnection()
+  if (actor.role === 'owner') {
+    const info = db
+      .prepare("DELETE FROM push_subscriptions WHERE target_role = 'owner' AND endpoint = ?")
+      .run(endpoint)
+    return Number(info.changes || 0) > 0
+  }
+  const info = db
+    .prepare("DELETE FROM push_subscriptions WHERE target_role = 'hotel' AND hotel_id = ? AND endpoint = ?")
+    .run(actor.hotelId || '', endpoint)
+  return Number(info.changes || 0) > 0
+}
+
+export function getPushStatusForUser(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint?: string
+): { subscribedThisDevice: boolean; activeDeviceCount: number } {
+  const db = getConnection()
+  if (actor.role === 'owner') {
+    const countRow = db
+      .prepare("SELECT COUNT(*) as cnt FROM push_subscriptions WHERE target_role = 'owner' AND is_active = 1")
+      .get() as { cnt: number }
+    const found = endpoint
+      ? db
+          .prepare(
+            "SELECT id FROM push_subscriptions WHERE target_role = 'owner' AND endpoint = ? AND is_active = 1 LIMIT 1"
+          )
+          .get(endpoint)
+      : null
+    return {
+      subscribedThisDevice: Boolean(found),
+      activeDeviceCount: Number(countRow?.cnt || 0),
+    }
+  }
+  const countRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM push_subscriptions WHERE target_role = 'hotel' AND hotel_id = ? AND is_active = 1")
+    .get(actor.hotelId || '') as { cnt: number }
+  const found = endpoint
+    ? db
+        .prepare(
+          "SELECT id FROM push_subscriptions WHERE target_role = 'hotel' AND hotel_id = ? AND endpoint = ? AND is_active = 1 LIMIT 1"
+        )
+        .get(actor.hotelId || '', endpoint)
+    : null
+  return {
+    subscribedThisDevice: Boolean(found),
+    activeDeviceCount: Number(countRow?.cnt || 0),
+  }
+}
+
+export function listActivePushSubscriptions(targetRole?: UserRole): PushSubscriptionRecord[] {
+  const db = getConnection()
+  const rows = targetRole
+    ? (db
+        .prepare('SELECT * FROM push_subscriptions WHERE is_active = 1 AND target_role = ? ORDER BY created_at ASC')
+        .all(targetRole) as any[])
+    : (db
+        .prepare('SELECT * FROM push_subscriptions WHERE is_active = 1 ORDER BY created_at ASC')
+        .all() as any[])
+  return rows.map(mapPushSubscriptionRow)
+}
+
+export function markPushSubscriptionsNotified(
+  subscriptionIds: string[],
+  rateHistoryId: string
+): void {
+  if (subscriptionIds.length === 0) return
+  const db = getConnection()
+  const now = new Date().toISOString()
+  const stmt = db.prepare(
+    'UPDATE push_subscriptions SET last_notified_rate_id = ?, updated_at = ? WHERE id = ?'
+  )
+  for (const id of subscriptionIds) {
+    stmt.run(rateHistoryId, now, id)
+  }
+}
+
+export function deactivatePushSubscription(endpoint: string): void {
+  const db = getConnection()
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint)
+}
+
+const ORDER_EDIT_WINDOW_MS = 30 * 60 * 1000
+
+function mapOrderRequestRow(db: DatabaseSync, r: any): OrderRequest {
+  const itemRows = db
+    .prepare('SELECT * FROM order_request_items WHERE order_id = ? ORDER BY item_no ASC')
+    .all(r.id) as any[]
+  const items: OrderRequestItem[] = itemRows.map((it) => ({
+    id: it.id,
+    orderId: it.order_id,
+    itemNo: Number(it.item_no),
+    itemName: it.item_name,
+    requestedQuantityKg: gramsToKg(Number(it.requested_quantity_grams)),
+    finalQuantityKg: gramsToKg(Number(it.final_quantity_grams)),
+  }))
+
+  const deadlineMs = new Date(r.edit_deadline_at).getTime()
+  const remainingMs = Math.max(0, deadlineMs - Date.now())
+  const isLocked = r.status !== 'Submitted' || remainingMs <= 0
+
+  return {
+    id: r.id,
+    orderNo: r.order_no,
+    hotelId: r.hotel_id,
+    hotelName: r.hotel_name,
+    orderDate: r.order_date,
+    status: r.status as OrderRequestStatus,
+    notes: r.notes || undefined,
+    submittedAt: r.submitted_at,
+    editDeadlineAt: r.edit_deadline_at,
+    lockedAt: r.locked_at || null,
+    reviewedByName: r.reviewed_by_name || null,
+    reviewedAt: r.reviewed_at || null,
+    items,
+    isLocked,
+    remainingEditSeconds: isLocked ? 0 : Math.ceil(remainingMs / 1000),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }
+}
+
+export function listOrderRequests(hotelId?: string): OrderRequest[] {
+  const db = getConnection()
+  const rows = hotelId
+    ? (db
+        .prepare('SELECT * FROM order_requests WHERE hotel_id = ? ORDER BY created_at DESC LIMIT 100')
+        .all(hotelId) as any[])
+    : (db.prepare('SELECT * FROM order_requests ORDER BY created_at DESC LIMIT 100').all() as any[])
+  return rows.map((r) => mapOrderRequestRow(db, r))
+}
+
+export function getOrderRequestById(id: string): OrderRequest | null {
+  const db = getConnection()
+  const row = db.prepare('SELECT * FROM order_requests WHERE id = ?').get(id) as any
+  return row ? mapOrderRequestRow(db, row) : null
+}
+
+export function createOrderRequest(input: {
+  hotelId: string
+  orderDate?: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): OrderRequest {
+  const db = getConnection()
+  const hotel = db.prepare('SELECT id, name FROM hotels WHERE id = ?').get(input.hotelId) as any
+  if (!hotel) throw new Error('Hotel account not found.')
+  if (!input.items || input.items.length === 0 || input.items.length > 50) {
+    throw new Error('Order must contain between 1 and 50 items.')
+  }
+
+  const nowDate = new Date()
+  const nowIso = nowDate.toISOString()
+  const deadlineIso = new Date(nowDate.getTime() + ORDER_EDIT_WINDOW_MS).toISOString()
+  const orderDate = input.orderDate || getISTDate(0)
+  const id = `ord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  const orderNo = `ORD-${orderDate.replace(/-/g, '').slice(2)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    db.prepare(
+      `INSERT INTO order_requests
+        (id, order_no, hotel_id, hotel_name, order_date, status, notes, submitted_at, edit_deadline_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'Submitted', ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      orderNo,
+      hotel.id,
+      hotel.name,
+      orderDate,
+      input.notes?.trim() || null,
+      nowIso,
+      deadlineIso,
+      nowIso,
+      nowIso
+    )
+
+    const itemStmt = db.prepare(
+      `INSERT INTO order_request_items
+        (id, order_id, item_no, item_name, requested_quantity_grams, final_quantity_grams)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    input.items.forEach((it, idx) => {
+      const name = String(it.itemName || '').trim()
+      const qtyKg = Number(it.requestedQuantityKg)
+      if (!name) throw new Error(`Item #${idx + 1} name is required.`)
+      if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+        throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG.`)
+      }
+      const grams = kgToGrams(qtyKg)
+      itemStmt.run(`${id}_it_${idx + 1}`, id, idx + 1, name, grams, grams)
+    })
+
+    db.exec('COMMIT;')
+  } catch (err) {
+    db.exec('ROLLBACK;')
+    throw err
+  }
+
+  const created = getOrderRequestById(id)!
+  broadcastPaymentUpdate({
+    type: 'order_submitted',
+    hotelId: hotel.id,
+    updatedAt: nowIso,
+  })
+  return created
+}
+
+export function updateOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): OrderRequest {
+  const db = getConnection()
+  const existing = db.prepare('SELECT * FROM order_requests WHERE id = ?').get(input.orderId) as any
+  if (!existing) throw new Error('Order request not found.')
+  if (existing.hotel_id !== input.hotelId) {
+    throw new Error('Forbidden: You can only edit your own order requests.')
+  }
+  if (existing.status !== 'Submitted' || Date.now() > new Date(existing.edit_deadline_at).getTime()) {
+    throw new Error('Order request is locked and can no longer be edited.')
+  }
+  if (!input.items || input.items.length === 0 || input.items.length > 50) {
+    throw new Error('Order must contain between 1 and 50 items.')
+  }
+
+  const nowIso = new Date().toISOString()
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    db.prepare('UPDATE order_requests SET notes = ?, updated_at = ? WHERE id = ?').run(
+      input.notes?.trim() || null,
+      nowIso,
+      existing.id
+    )
+    db.prepare('DELETE FROM order_request_items WHERE order_id = ?').run(existing.id)
+    const itemStmt = db.prepare(
+      `INSERT INTO order_request_items
+        (id, order_id, item_no, item_name, requested_quantity_grams, final_quantity_grams)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    input.items.forEach((it, idx) => {
+      const name = String(it.itemName || '').trim()
+      const qtyKg = Number(it.requestedQuantityKg)
+      if (!name) throw new Error(`Item #${idx + 1} name is required.`)
+      if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+        throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG.`)
+      }
+      const grams = kgToGrams(qtyKg)
+      itemStmt.run(`${existing.id}_it_${idx + 1}`, existing.id, idx + 1, name, grams, grams)
+    })
+    db.exec('COMMIT;')
+  } catch (err) {
+    db.exec('ROLLBACK;')
+    throw err
+  }
+
+  const updated = getOrderRequestById(existing.id)!
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return updated
+}
+
+export function reviewOrderRequestByOwner(input: {
+  orderId: string
+  actor: User
+  items: { id: string; finalQuantityKg: number }[]
+  status?: OrderRequestStatus
+  notes?: string
+}): OrderRequest {
+  if (input.actor.role !== 'owner') {
+    throw new Error('Only Shop Owner can adjust final order quantities.')
+  }
+  const db = getConnection()
+  const existing = db.prepare('SELECT * FROM order_requests WHERE id = ?').get(input.orderId) as any
+  if (!existing) throw new Error('Order request not found.')
+
+  const nowIso = new Date().toISOString()
+  const nextStatus: OrderRequestStatus =
+    input.status === 'Completed' ? 'Completed' : 'Locked'
+
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    const updItem = db.prepare(
+      'UPDATE order_request_items SET final_quantity_grams = ? WHERE id = ? AND order_id = ?'
+    )
+    for (const it of input.items) {
+      const qtyKg = Number(it.finalQuantityKg)
+      if (!Number.isFinite(qtyKg) || qtyKg <= 0 || qtyKg > 10000) {
+        throw new Error('Final quantity must be between 0.001 and 10,000 KG.')
+      }
+      updItem.run(kgToGrams(qtyKg), it.id, existing.id)
+    }
+
+    db.prepare(
+      `UPDATE order_requests
+       SET status = ?, locked_at = COALESCE(locked_at, ?), reviewed_by_name = ?, reviewed_at = ?, notes = COALESCE(?, notes), updated_at = ?
+       WHERE id = ?`
+    ).run(
+      nextStatus,
+      nowIso,
+      input.actor.fullName || 'Shop Owner',
+      nowIso,
+      input.notes !== undefined ? input.notes.trim() || null : null,
+      nowIso,
+      existing.id
+    )
+    db.exec('COMMIT;')
+  } catch (err) {
+    db.exec('ROLLBACK;')
+    throw err
+  }
+
+  const updated = getOrderRequestById(existing.id)!
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return updated
+}
+
+export function cancelOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+}): OrderRequest {
+  const db = getConnection()
+  const existing = db.prepare('SELECT * FROM order_requests WHERE id = ?').get(input.orderId) as any
+  if (!existing) throw new Error('Order request not found.')
+  if (existing.hotel_id !== input.hotelId) {
+    throw new Error('Forbidden: You can only cancel your own order requests.')
+  }
+  if (existing.status !== 'Submitted' || Date.now() > new Date(existing.edit_deadline_at).getTime()) {
+    throw new Error('Editing deadline expired. Contact the Shop Owner for assistance.')
+  }
+
+  const nowIso = new Date().toISOString()
+  db.prepare(
+    "UPDATE order_requests SET status = 'Cancelled', locked_at = ?, updated_at = ? WHERE id = ?"
+  ).run(nowIso, nowIso, existing.id)
+
+  const cancelled = getOrderRequestById(existing.id)!
+  broadcastPaymentUpdate({
+    type: 'order_updated',
+    hotelId: existing.hotel_id,
+    updatedAt: nowIso,
+  })
+  return cancelled
 }

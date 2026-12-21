@@ -12,11 +12,15 @@ import {
   HotelPortalSummary,
   HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
+  OrderRequest,
+  OrderRequestStatus,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
+  PushSubscriptionRecord,
   ReportData,
   User,
+  UserRole,
 } from '@/types'
 
 export function isUsingSupabase(): boolean {
@@ -408,4 +412,127 @@ export async function getHotelWhatsappSummary(
     return supabaseDb.supabaseGetHotelWhatsappSummary(hotelId, targetDate)
   }
   return sqlite.getHotelWhatsappSummary(hotelId, targetDate)
+}
+
+export async function upsertPushSubscription(input: {
+  hotelId: string | null
+  userId?: string | null
+  targetRole?: UserRole
+  endpoint: string
+  p256dh: string
+  auth: string
+  deviceLabel?: string
+  userAgent?: string
+}): Promise<PushSubscriptionRecord> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseUpsertPushSubscription(input)
+  }
+  return sqlite.upsertPushSubscription(input)
+}
+
+export async function removePushSubscription(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint: string
+): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseRemovePushSubscription(actor, endpoint)
+  }
+  return sqlite.removePushSubscription(actor, endpoint)
+}
+
+export async function getPushStatusForUser(
+  actor: { role: UserRole; hotelId?: string | null; id: string },
+  endpoint?: string
+): Promise<{ subscribedThisDevice: boolean; activeDeviceCount: number }> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseGetPushStatusForUser(actor, endpoint)
+  }
+  return sqlite.getPushStatusForUser(actor, endpoint)
+}
+
+export async function listActivePushSubscriptions(
+  targetRole?: UserRole
+): Promise<PushSubscriptionRecord[]> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseListActivePushSubscriptions(targetRole)
+  }
+  return sqlite.listActivePushSubscriptions(targetRole)
+}
+
+export async function markPushSubscriptionsNotified(
+  subscriptionIds: string[],
+  rateHistoryId: string
+): Promise<void> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseMarkPushSubscriptionsNotified(subscriptionIds, rateHistoryId)
+  }
+  return sqlite.markPushSubscriptionsNotified(subscriptionIds, rateHistoryId)
+}
+
+export async function deactivatePushSubscription(endpoint: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseDeactivatePushSubscription(endpoint)
+  }
+  return sqlite.deactivatePushSubscription(endpoint)
+}
+
+export async function listOrderRequests(hotelId?: string): Promise<OrderRequest[]> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseListOrderRequests(hotelId)
+  }
+  return sqlite.listOrderRequests(hotelId)
+}
+
+export async function getOrderRequestById(id: string): Promise<OrderRequest | null> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseGetOrderRequestById(id)
+  }
+  return sqlite.getOrderRequestById(id)
+}
+
+export async function createOrderRequest(input: {
+  hotelId: string
+  orderDate?: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): Promise<OrderRequest> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseCreateOrderRequest(input)
+  }
+  return sqlite.createOrderRequest(input)
+}
+
+export async function updateOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+  items: { itemName: string; requestedQuantityKg: number }[]
+  notes?: string
+}): Promise<OrderRequest> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseUpdateOrderRequestByHotel(input)
+  }
+  return sqlite.updateOrderRequestByHotel(input)
+}
+
+export async function reviewOrderRequestByOwner(input: {
+  orderId: string
+  actor: User
+  items: { id: string; finalQuantityKg: number }[]
+  status?: OrderRequestStatus
+  notes?: string
+}): Promise<OrderRequest> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseReviewOrderRequestByOwner(input)
+  }
+  return sqlite.reviewOrderRequestByOwner(input)
+}
+
+export async function cancelOrderRequestByHotel(input: {
+  orderId: string
+  hotelId: string
+}): Promise<OrderRequest> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseCancelOrderRequestByHotel(input)
+  }
+  return sqlite.cancelOrderRequestByHotel(input)
 }

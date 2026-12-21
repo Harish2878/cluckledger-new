@@ -239,3 +239,50 @@ export interface HotelWhatsappSummary {
   outstandingBalance: number
   advanceCredit: number
 }
+
+export interface PushSubscriptionRecord {
+  id: string
+  hotelId: string | null
+  userId?: string | null
+  targetRole: UserRole
+  endpoint: string
+  p256dh: string
+  auth: string
+  deviceLabel: string
+  userAgent: string
+  isActive: boolean
+  lastNotifiedRateId?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type OrderRequestStatus = 'Submitted' | 'Locked' | 'Completed' | 'Cancelled'
+
+export interface OrderRequestItem {
+  id: string
+  orderId?: string
+  itemNo: number
+  itemName: string
+  requestedQuantityKg: number
+  finalQuantityKg: number
+}
+
+export interface OrderRequest {
+  id: string
+  orderNo: string
+  hotelId: string
+  hotelName: string
+  orderDate: string
+  status: OrderRequestStatus
+  notes?: string
+  submittedAt: string
+  editDeadlineAt: string
+  lockedAt?: string | null
+  reviewedByName?: string | null
+  reviewedAt?: string | null
+  items: OrderRequestItem[]
+  isLocked: boolean
+  remainingEditSeconds: number
+  createdAt: string
+  updatedAt: string
+}
