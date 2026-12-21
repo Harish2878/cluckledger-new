@@ -19,11 +19,13 @@ import {
   Phone,
   Edit2,
   Building2,
+  MessageCircle,
 } from 'lucide-react'
 import { Bill, DailyRateHistoryItem, DailyRateInfo, DashboardSummary, PaymentRecord, User } from '@/types'
 import { formatDateIN, formatDateTimeIST, formatINR } from '@/lib/calculations'
 import PendingApprovalsSection from '@/components/payments/PendingApprovalsSection'
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
+import WhatsAppShareModal from '@/components/dashboard/WhatsAppShareModal'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 import {
   APP_CHECKOUT_TAGLINE,
@@ -70,6 +72,8 @@ export default function DashboardView({
   const [rateMsg, setRateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [previewPayment, setPreviewPayment] = useState<PaymentRecord | null>(null)
+  const [whatsappOpen, setWhatsappOpen] = useState(false)
+  const [whatsappHotelId, setWhatsappHotelId] = useState<string | null>(null)
 
   // Inline Business Information Editor
   const [editingBiz, setEditingBiz] = useState(false)
@@ -195,14 +199,29 @@ export default function DashboardView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onCreateBill}
-          className="relative z-10 w-full lg:w-auto justify-center px-5 py-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-bold text-sm shadow-lg shadow-red-700/30 flex items-center gap-2 transition active:scale-[0.98] shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Quick Create New Bill</span>
-        </button>
+        <div className="relative z-10 w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            id="btn-share-whatsapp"
+            onClick={() => {
+              setWhatsappHotelId(summary.hotelBalances[0]?.hotelId || null)
+              setWhatsappOpen(true)
+            }}
+            className="justify-center px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold text-sm shadow-lg shadow-emerald-700/30 flex items-center gap-2 transition active:scale-[0.98]"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>Share on WhatsApp</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCreateBill}
+            className="justify-center px-5 py-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-bold text-sm shadow-lg shadow-red-700/30 flex items-center gap-2 transition active:scale-[0.98]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Quick Create New Bill</span>
+          </button>
+        </div>
       </div>
 
       {/* Dedicated Business Information Section (Owner Editable Address & Contact) */}
@@ -702,26 +721,39 @@ export default function DashboardView({
                     )}
                   </div>
                 </div>
-                <div className="text-right shrink-0">
-                  {hb.advanceCredit > 0 ? (
-                    <>
-                      <div className="text-sm font-black text-emerald-700">
-                        +{formatINR(hb.advanceCredit, 0)}
-                      </div>
-                      <div className="text-[10px] uppercase font-bold text-emerald-600">
-                        Adv Credit
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className={`text-sm font-black ${hb.outstandingBalance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {formatINR(hb.outstandingBalance, 0)}
-                      </div>
-                      <div className="text-[10px] uppercase font-bold text-slate-400">
-                        {hb.outstandingBalance > 0 ? 'Outstanding' : 'Current Balance'}
-                      </div>
-                    </>
-                  )}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    {hb.advanceCredit > 0 ? (
+                      <>
+                        <div className="text-sm font-black text-emerald-700">
+                          +{formatINR(hb.advanceCredit, 0)}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold text-emerald-600">
+                          Adv Credit
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className={`text-sm font-black ${hb.outstandingBalance > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                          {formatINR(hb.outstandingBalance, 0)}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold text-slate-400">
+                          {hb.outstandingBalance > 0 ? 'Outstanding' : 'Current Balance'}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWhatsappHotelId(hb.hotelId)
+                      setWhatsappOpen(true)
+                    }}
+                    title={`Share ${hb.hotelName} summary on WhatsApp`}
+                    className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             ))}
@@ -784,6 +816,15 @@ export default function DashboardView({
         <ReceiptPreviewModal
           payment={previewPayment}
           onClose={() => setPreviewPayment(null)}
+        />
+      )}
+
+      {whatsappOpen && (
+        <WhatsAppShareModal
+          shopName={activeShopName}
+          hotels={summary.hotelBalances}
+          initialHotelId={whatsappHotelId}
+          onClose={() => setWhatsappOpen(false)}
         />
       )}
     </div>

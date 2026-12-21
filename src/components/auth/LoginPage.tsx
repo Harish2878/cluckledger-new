@@ -85,9 +85,10 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
       }
       setGeneratedDemoCode(data.resetCode || '')
       setSuccessMsg(
-        data.resetCode
-          ? `Verification code sent for ${data.maskedEmail}. Enter code below to reset password.`
-          : data.message || `Password recovery code sent to ${data.maskedEmail} via Supabase Auth.`
+        data.message ||
+          (data.maskedEmail
+            ? `If an account matches, a recovery code has been sent to ${data.maskedEmail}.`
+            : 'If an account matches that username or email, a password recovery code has been sent.')
       )
       setMode('reset')
     } catch (err: any) {

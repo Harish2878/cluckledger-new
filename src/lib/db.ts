@@ -3,12 +3,14 @@ import { isSupabaseConfigured } from './supabase'
 import * as sqlite from './sqlite'
 import * as supabaseDb from './supabase-db'
 import {
+  AuditLogItem,
   Bill,
   DailyRateHistoryItem,
   DailyRateInfo,
   DashboardSummary,
   Hotel,
   HotelPortalSummary,
+  HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
@@ -373,4 +375,37 @@ export async function clearAllData(): Promise<void> {
     return supabaseDb.supabaseClearAllData()
   }
   return sqlite.clearAllData()
+}
+
+export async function recordAuditLog(input: {
+  actor?: User | null
+  actorRole?: string
+  actorName?: string
+  action: string
+  resourceType: string
+  resourceId?: string | null
+  ipAddress?: string | null
+  metadata?: Record<string, unknown> | null
+}): Promise<void> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseRecordAuditLog(input)
+  }
+  return sqlite.recordAuditLog(input)
+}
+
+export async function listAuditLogs(limit = 50, offset = 0): Promise<AuditLogItem[]> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseListAuditLogs(limit, offset)
+  }
+  return sqlite.listAuditLogs(limit, offset)
+}
+
+export async function getHotelWhatsappSummary(
+  hotelId: string,
+  targetDate?: string
+): Promise<HotelWhatsappSummary | null> {
+  if (isSupabaseConfigured()) {
+    return supabaseDb.supabaseGetHotelWhatsappSummary(hotelId, targetDate)
+  }
+  return sqlite.getHotelWhatsappSummary(hotelId, targetDate)
 }

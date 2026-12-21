@@ -212,3 +212,30 @@ export interface ReportData {
   hotelOutstandingBalances: HotelBalanceSummary[]
   bills: Bill[]
 }
+
+export interface AuditLogItem {
+  id: string
+  actorId?: string | null
+  actorRole: string
+  actorName: string
+  action: string
+  resourceType: string
+  resourceId?: string | null
+  ipAddress?: string | null
+  metadata?: Record<string, unknown> | null
+  createdAt: string
+}
+
+export interface HotelWhatsappSummary {
+  hotelId: string
+  hotelName: string
+  date: string
+  todayBillCount: number
+  todayBillTotal: number
+  openingBalance: number
+  previousBillsTotal: number
+  totalBills: number
+  approvedPaymentsTotal: number
+  outstandingBalance: number
+  advanceCredit: number
+}

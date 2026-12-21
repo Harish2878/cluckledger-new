@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseRouteAuthClient, getSupabaseAdmin } from './supabase'
 import {
+  AuditLogItem,
   Bill,
   BillItem,
   DailyRateHistoryItem,
@@ -11,6 +12,7 @@ import {
   Hotel,
   HotelPortalSummary,
   HotelReportRow,
+  HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
@@ -30,6 +32,7 @@ import {
   rupeesToPaise,
 } from './calculations'
 import { broadcastDailyRate, broadcastPaymentUpdate } from './rate-bus'
+import { redactLogMeta } from './security'
 import {
   DEFAULT_SHOP_ADDRESS,
   DEFAULT_SHOP_CONTACT,
@@ -149,7 +152,13 @@ export async function ensureSupabaseSeeded(): Promise<void> {
     }
 
     if (!owners || owners.length === 0) {
-      const initialAdminPass = process.env.INITIAL_ADMIN_PASSWORD || 'admin123'
+      const configuredAdminPass = (process.env.INITIAL_ADMIN_PASSWORD || '').trim()
+      if (!configuredAdminPass && process.env.NODE_ENV === 'production') {
+        throw new Error(
+          'INITIAL_ADMIN_PASSWORD must be set in production when bootstrapping a new empty database.'
+        )
+      }
+      const initialAdminPass = configuredAdminPass || crypto.randomBytes(18).toString('base64url')
       const authUid = await provisionAuthUser({
         profileId: 'user_owner_1',
         username: 'admin',
@@ -280,7 +289,8 @@ export async function supabaseGetUserByAuthUid(authUid: string, email?: string |
 
   if (email) {
     const { data: byEmail } = await sb.from('users').select('*').ilike('email', email.trim()).maybeSingle()
-    if (byEmail) {
+    // Only auto-link when no auth_user_id is already bound (prevents hijacking linked profiles)
+    if (byEmail && !byEmail.auth_user_id) {
       await sb.from('users').update({ auth_user_id: authUid }).eq('id', byEmail.id)
       return mapUserRow(byEmail)
     }
@@ -322,10 +332,10 @@ export async function supabaseCompletePasswordReset(
   const profile = await findProfileByIdentifier(usernameOrEmail)
 
   if (!profile || !profile.auth_user_id) {
-    return { success: false, error: 'Account not found.' }
+    return { success: false, error: 'Invalid or expired verification code.' }
   }
-  if (newPassword.length < 6) {
-    return { success: false, error: 'New password must be at least 6 characters.' }
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return { success: false, error: 'New password must be between 8 and 128 characters.' }
   }
 
   const authClient = req ? createSupabaseRouteAuthClient(req).supabase : createEphemeralAuthClient()
@@ -909,8 +919,8 @@ export async function supabaseGetDailyRateHistory(limit = 20): Promise<DailyRate
 }
 
 export async function supabaseUpdateDailyRate(ratePerKg: number, actor: User): Promise<DailyRateInfo> {
-  if (!Number.isFinite(ratePerKg) || ratePerKg <= 0) {
-    throw new Error('Chicken rate per KG must be a positive number.')
+  if (!Number.isFinite(ratePerKg) || ratePerKg <= 0 || ratePerKg > 100000) {
+    throw new Error('Chicken rate per KG must be a positive number up to ₹1,00,000.')
   }
 
   await ensureSupabaseSeeded()
@@ -1163,16 +1173,19 @@ export async function supabaseCreateBill(input: {
   if (!input.items || input.items.length === 0) {
     throw new Error('At least one chicken item is required.')
   }
+  if (input.items.length > 100) {
+    throw new Error('A single bill cannot contain more than 100 items.')
+  }
 
   const calcItems = input.items.map((it, idx) => {
     if (!it.itemName || !it.itemName.trim()) {
       throw new Error(`Item #${idx + 1} name cannot be empty.`)
     }
-    if (!Number.isFinite(Number(it.quantityKg)) || Number(it.quantityKg) <= 0) {
-      throw new Error(`Item #${idx + 1} quantity must be greater than 0.`)
+    if (!Number.isFinite(Number(it.quantityKg)) || Number(it.quantityKg) <= 0 || Number(it.quantityKg) > 10000) {
+      throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG.`)
     }
-    if (!Number.isFinite(Number(it.originalRatePerKg)) || Number(it.originalRatePerKg) <= 0) {
-      throw new Error(`Item #${idx + 1} original rate must be greater than 0.`)
+    if (!Number.isFinite(Number(it.originalRatePerKg)) || Number(it.originalRatePerKg) <= 0 || Number(it.originalRatePerKg) > 100000) {
+      throw new Error(`Item #${idx + 1} original rate must be between ₹0.01 and ₹1,00,000.`)
     }
     if (Number(it.discountPerKg) < 0) {
       throw new Error(`Item #${idx + 1} discount cannot be negative.`)
@@ -1391,13 +1404,42 @@ export async function supabaseSubmitHotelPayment(input: {
   }
 
   const amountPaise = rupeesToPaise(Number(input.amount) || 0)
-  if (amountPaise <= 0) {
-    throw new Error('Payment amount must be greater than zero.')
+  if (amountPaise <= 0 || amountPaise > 10_000_000_000) {
+    throw new Error('Payment amount must be a valid amount greater than zero.')
   }
 
   const id = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
   const now = new Date().toISOString()
   const paymentDate = input.paymentDate || getISTDate(0)
+  const cleanRef = input.transactionRef?.trim() || null
+
+  // Duplicate payment prevention (same hotel + transaction ref OR rapid 30s double-submit)
+  if (cleanRef) {
+    const { data: dupRef } = await sb
+      .from('payments')
+      .select('id')
+      .eq('hotel_id', hotel.id)
+      .ilike('transaction_ref', cleanRef)
+      .neq('approval_status', 'Rejected')
+      .limit(1)
+    if (dupRef && dupRef.length > 0) {
+      throw new Error('A payment with this transaction reference has already been submitted.')
+    }
+  }
+  const cutoffIso = new Date(Date.now() - 30_000).toISOString()
+  const { data: dupRecent } = await sb
+    .from('payments')
+    .select('id')
+    .eq('hotel_id', hotel.id)
+    .eq('amount_paise', amountPaise)
+    .eq('payment_date', paymentDate)
+    .eq('payment_mode', input.paymentMode)
+    .neq('approval_status', 'Rejected')
+    .gte('created_at', cutoffIso)
+    .limit(1)
+  if (dupRecent && dupRecent.length > 0) {
+    throw new Error('Duplicate payment detected. Please wait a moment before submitting again.')
+  }
 
   mustOk(
     await sb.from('payments').insert({
@@ -1794,4 +1836,136 @@ export async function supabaseClearAllData(): Promise<void> {
   await sb.from('users').delete().eq('role', 'hotel')
   await sb.from('hotels').delete().neq('id', '')
   await sb.from('bill_sequence').upsert({ id: 1, last_seq: 1000 })
+}
+
+export async function supabaseRecordAuditLog(input: {
+  actor?: User | null
+  actorRole?: string
+  actorName?: string
+  action: string
+  resourceType: string
+  resourceId?: string | null
+  ipAddress?: string | null
+  metadata?: Record<string, unknown> | null
+}): Promise<void> {
+  try {
+    const sb = getSupabaseAdmin()
+    const id = `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+    await sb.from('audit_logs').insert({
+      id,
+      actor_id: input.actor?.id || null,
+      actor_role: input.actor?.role || input.actorRole || 'anonymous',
+      actor_name: input.actor?.fullName || input.actorName || 'Anonymous',
+      action: input.action.slice(0, 80),
+      resource_type: input.resourceType.slice(0, 60),
+      resource_id: input.resourceId ? String(input.resourceId).slice(0, 120) : null,
+      ip_address: input.ipAddress ? String(input.ipAddress).slice(0, 64) : null,
+      metadata_json: input.metadata ? (redactLogMeta(input.metadata) as Record<string, unknown>) : null,
+      created_at: new Date().toISOString(),
+    })
+  } catch {
+    // Do not interrupt business transactions if migration 005 has not yet been applied
+  }
+}
+
+export async function supabaseListAuditLogs(limit = 50, offset = 0): Promise<AuditLogItem[]> {
+  try {
+    const sb = getSupabaseAdmin()
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100)
+    const safeOffset = Math.max(0, Math.floor(offset))
+    const { data, error } = await sb
+      .from('audit_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .range(safeOffset, safeOffset + safeLimit - 1)
+    if (error || !data) return []
+    return data.map((r) => ({
+      id: r.id,
+      actorId: r.actor_id || null,
+      actorRole: r.actor_role || 'anonymous',
+      actorName: r.actor_name || 'Anonymous',
+      action: r.action,
+      resourceType: r.resource_type,
+      resourceId: r.resource_id || null,
+      ipAddress: r.ip_address || null,
+      metadata: (r.metadata_json as Record<string, unknown>) || null,
+      createdAt: r.created_at,
+    }))
+  } catch {
+    return []
+  }
+}
+
+export async function supabaseGetHotelWhatsappSummary(
+  hotelId: string,
+  targetDate?: string
+): Promise<HotelWhatsappSummary | null> {
+  await ensureSupabaseSeeded()
+  const sb = getSupabaseAdmin()
+
+  const { data: hotel, error: hotelErr } = await sb
+    .from('hotels')
+    .select('id, name, opening_balance_paise')
+    .eq('id', hotelId)
+    .maybeSingle()
+  if (hotelErr) throw new Error(`[Supabase:whatsappSummary.hotel] ${hotelErr.message}`)
+  if (!hotel) return null
+
+  const date = targetDate || getISTDate(0)
+
+  const [billsRes, paymentsRes] = await Promise.all([
+    sb
+      .from('bills')
+      .select('bill_date, final_payable_paise')
+      .eq('hotel_id', hotelId),
+    // Sum strictly from payments WHERE approval_status = 'Approved' (includes bill-time advances; zero double-counting)
+    sb
+      .from('payments')
+      .select('amount_paise')
+      .eq('hotel_id', hotelId)
+      .eq('approval_status', 'Approved'),
+  ])
+
+  const bills = mustData(billsRes, 'whatsappSummary.bills') || []
+  const payments = mustData(paymentsRes, 'whatsappSummary.payments') || []
+
+  let todayBillCount = 0
+  let todayPaise = 0
+  let prevPaise = 0
+  let totalBillsPaise = 0
+
+  for (const b of bills) {
+    const amt = Number(b.final_payable_paise || 0)
+    totalBillsPaise += amt
+    if (b.bill_date === date) {
+      todayBillCount += 1
+      todayPaise += amt
+    } else if (b.bill_date < date) {
+      prevPaise += amt
+    }
+  }
+
+  let approvedPaidPaise = 0
+  for (const p of payments) {
+    approvedPaidPaise += Number(p.amount_paise || 0)
+  }
+
+  const openingPaise = Math.max(0, Number(hotel.opening_balance_paise || 0))
+  const totalObligationPaise = openingPaise + totalBillsPaise
+  const outstandingPaise = Math.max(0, totalObligationPaise - approvedPaidPaise)
+  const advanceCreditPaise = Math.max(0, approvedPaidPaise - totalObligationPaise)
+
+  return {
+    hotelId: hotel.id,
+    hotelName: hotel.name,
+    date,
+    todayBillCount,
+    todayBillTotal: paiseToRupees(todayPaise),
+    openingBalance: paiseToRupees(openingPaise),
+    previousBillsTotal: paiseToRupees(prevPaise),
+    totalBills: paiseToRupees(totalBillsPaise),
+    approvedPaymentsTotal: paiseToRupees(approvedPaidPaise),
+    outstandingBalance: paiseToRupees(outstandingPaise),
+    advanceCredit: paiseToRupees(advanceCreditPaise),
+  }
 }

@@ -122,10 +122,19 @@ export async function uploadReceiptToStorage(
   const sb = getSupabaseAdmin()
   const { error } = await sb.storage
     .from(RECEIPTS_BUCKET)
-    .upload(filename, buffer, { contentType, upsert: true })
+    .upload(filename, buffer, { contentType, upsert: false })
 
   if (error) {
     throw new Error(`Receipt upload failed: ${error.message}`)
+  }
+}
+
+export async function deleteReceiptFromStorage(filename: string): Promise<void> {
+  try {
+    const sb = getSupabaseAdmin()
+    await sb.storage.from(RECEIPTS_BUCKET).remove([filename])
+  } catch {
+    // Best-effort cleanup to prevent orphaned files after failed DB writes
   }
 }
 

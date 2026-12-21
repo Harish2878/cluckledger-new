@@ -4,6 +4,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  AuditLogItem,
   Bill,
   BillItem,
   DailyRateHistoryItem,
@@ -13,6 +14,7 @@ import {
   HotelBalanceSummary,
   HotelPortalSummary,
   HotelReportRow,
+  HotelWhatsappSummary,
   OpeningBalanceHistoryItem,
   PaymentApprovalStatus,
   PaymentMode,
@@ -32,6 +34,7 @@ import {
   rupeesToPaise,
 } from './calculations'
 import { hashPassword, verifyPassword } from './auth'
+import { redactLogMeta } from './security'
 import { broadcastDailyRate, broadcastPaymentUpdate } from './rate-bus'
 import {
   DEFAULT_SHOP_ADDRESS,
@@ -236,6 +239,19 @@ function initSchema(db: DatabaseSync) {
       value TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT,
+      actor_role TEXT NOT NULL DEFAULT 'anonymous',
+      actor_name TEXT NOT NULL DEFAULT 'Anonymous',
+      action TEXT NOT NULL,
+      resource_type TEXT NOT NULL,
+      resource_id TEXT,
+      ip_address TEXT,
+      metadata_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_bills_date ON bills(bill_date);
     CREATE INDEX IF NOT EXISTS idx_bills_hotel ON bills(hotel_id);
     CREATE INDEX IF NOT EXISTS idx_bills_status ON bills(payment_status);
@@ -250,7 +266,15 @@ function initSchema(db: DatabaseSync) {
   if (!userCols.some((c) => c.name === 'hotel_id')) {
     db.exec('ALTER TABLE users ADD COLUMN hotel_id TEXT;')
   }
+  if (!userCols.some((c) => c.name === 'reset_code_expires_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN reset_code_expires_at TEXT;')
+  }
+  if (!userCols.some((c) => c.name === 'reset_attempts')) {
+    db.exec('ALTER TABLE users ADD COLUMN reset_attempts INTEGER NOT NULL DEFAULT 0;')
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_hotel ON users(hotel_id);')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_payments_dedup ON payments(hotel_id, amount_paise, payment_date, payment_mode, created_at);')
 
   // Safe migration for two-way payment approval & receipt columns on payments table
   const payCols = db.prepare('PRAGMA table_info(payments)').all() as { name: string }[]
@@ -286,6 +310,13 @@ function seedInitialData(db: DatabaseSync) {
 
   const ownerRow = db.prepare("SELECT id FROM users WHERE username = 'admin'").get()
   if (!ownerRow) {
+    const initialPass = (process.env.INITIAL_ADMIN_PASSWORD || '').trim()
+    if (!initialPass && process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'INITIAL_ADMIN_PASSWORD must be set in production when bootstrapping a new empty SQLite database.'
+      )
+    }
+    const seedPassword = initialPass || crypto.randomBytes(18).toString('base64url')
     db.prepare(`
       INSERT INTO users (id, username, email, full_name, role, hotel_id, password_hash, shop_name, shop_contact, shop_address, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -296,7 +327,7 @@ function seedInitialData(db: DatabaseSync) {
       'Shop Owner',
       'owner',
       null,
-      hashPassword('admin123'),
+      hashPassword(seedPassword),
       DEFAULT_SHOP_NAME,
       DEFAULT_SHOP_CONTACT,
       DEFAULT_SHOP_ADDRESS,
@@ -429,7 +460,10 @@ export function initiatePasswordReset(usernameOrEmail: string): {
   if (!row) return { found: false }
 
   const code = String(crypto.randomInt(100000, 999999))
-  db.prepare('UPDATE users SET reset_code = ? WHERE id = ?').run(code, row.id)
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString()
+  db.prepare(
+    'UPDATE users SET reset_code = ?, reset_code_expires_at = ?, reset_attempts = 0 WHERE id = ?'
+  ).run(hashPassword(code), expiresAt, row.id)
 
   const [local, domain] = row.email.split('@')
   const maskedEmail = `${local.slice(0, 2)}***@${domain}`
@@ -441,24 +475,44 @@ export function completePasswordReset(
   code: string,
   newPassword: string
 ): { success: boolean; error?: string } {
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return { success: false, error: 'New password must be between 8 and 128 characters.' }
+  }
+
   const db = getConnection()
   const key = usernameOrEmail.trim().toLowerCase()
   const row = db
-    .prepare('SELECT id, reset_code FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?')
-    .get(key, key) as { id: string; reset_code: string | null } | undefined
+    .prepare(
+      'SELECT id, reset_code, reset_code_expires_at, reset_attempts FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?'
+    )
+    .get(key, key) as
+    | {
+        id: string
+        reset_code: string | null
+        reset_code_expires_at: string | null
+        reset_attempts: number
+      }
+    | undefined
 
-  if (!row) return { success: false, error: 'Account not found' }
-  if (!row.reset_code || row.reset_code !== code.trim()) {
-    return { success: false, error: 'Invalid or expired verification code' }
+  if (!row || !row.reset_code) {
+    return { success: false, error: 'Invalid or expired verification code.' }
   }
-  if (newPassword.length < 4) {
-    return { success: false, error: 'New password must be at least 4 characters' }
+  if (Number(row.reset_attempts || 0) >= 5) {
+    db.prepare('UPDATE users SET reset_code = NULL, reset_code_expires_at = NULL WHERE id = ?').run(row.id)
+    return { success: false, error: 'Too many invalid attempts. Please request a new reset code.' }
+  }
+  if (row.reset_code_expires_at && new Date(row.reset_code_expires_at).getTime() < Date.now()) {
+    db.prepare('UPDATE users SET reset_code = NULL, reset_code_expires_at = NULL WHERE id = ?').run(row.id)
+    return { success: false, error: 'Invalid or expired verification code.' }
+  }
+  if (!verifyPassword(code.trim(), row.reset_code)) {
+    db.prepare('UPDATE users SET reset_attempts = reset_attempts + 1 WHERE id = ?').run(row.id)
+    return { success: false, error: 'Invalid or expired verification code.' }
   }
 
-  db.prepare('UPDATE users SET password_hash = ?, reset_code = NULL WHERE id = ?').run(
-    hashPassword(newPassword),
-    row.id
-  )
+  db.prepare(
+    'UPDATE users SET password_hash = ?, reset_code = NULL, reset_code_expires_at = NULL, reset_attempts = 0 WHERE id = ?'
+  ).run(hashPassword(newPassword), row.id)
   return { success: true }
 }
 
@@ -1014,16 +1068,19 @@ export function createBill(input: {
   if (!input.items || input.items.length === 0) {
     throw new Error('At least one chicken item is required')
   }
+  if (input.items.length > 100) {
+    throw new Error('A single bill cannot contain more than 100 items')
+  }
 
   const calcItems = input.items.map((it, idx) => {
     if (!it.itemName || !it.itemName.trim()) {
       throw new Error(`Item #${idx + 1} name cannot be empty`)
     }
-    if (!Number.isFinite(Number(it.quantityKg)) || Number(it.quantityKg) <= 0) {
-      throw new Error(`Item #${idx + 1} quantity must be greater than 0`)
+    if (!Number.isFinite(Number(it.quantityKg)) || Number(it.quantityKg) <= 0 || Number(it.quantityKg) > 10000) {
+      throw new Error(`Item #${idx + 1} quantity must be between 0.001 and 10,000 KG`)
     }
-    if (!Number.isFinite(Number(it.originalRatePerKg)) || Number(it.originalRatePerKg) <= 0) {
-      throw new Error(`Item #${idx + 1} original rate must be greater than 0`)
+    if (!Number.isFinite(Number(it.originalRatePerKg)) || Number(it.originalRatePerKg) <= 0 || Number(it.originalRatePerKg) > 100000) {
+      throw new Error(`Item #${idx + 1} original rate must be between ₹0.01 and ₹1,00,000`)
     }
     if (Number(it.discountPerKg) < 0) {
       throw new Error(`Item #${idx + 1} discount cannot be negative`)
@@ -1243,12 +1300,40 @@ export function submitHotelPayment(input: {
   }
 
   const amountPaise = rupeesToPaise(Number(input.amount) || 0)
-  if (amountPaise <= 0) {
-    throw new Error('Payment amount must be greater than zero.')
+  if (amountPaise <= 0 || amountPaise > 10_000_000_000) {
+    throw new Error('Payment amount must be a valid amount greater than zero.')
   }
 
   const now = new Date().toISOString()
   const paymentDate = input.paymentDate || getISTDate(0)
+  const cleanRef = input.transactionRef?.trim() || null
+
+  // Duplicate payment prevention (same hotel + transaction ref OR rapid 30s double-submit)
+  if (cleanRef) {
+    const dupRef = db
+      .prepare(
+        `SELECT id FROM payments
+         WHERE hotel_id = ? AND LOWER(transaction_ref) = LOWER(?) AND approval_status != 'Rejected'
+         LIMIT 1`
+      )
+      .get(hotel.id, cleanRef)
+    if (dupRef) {
+      throw new Error('A payment with this transaction reference has already been submitted.')
+    }
+  }
+  const cutoffIso = new Date(Date.now() - 30_000).toISOString()
+  const dupRecent = db
+    .prepare(
+      `SELECT id FROM payments
+       WHERE hotel_id = ? AND amount_paise = ? AND payment_date = ? AND payment_mode = ?
+         AND created_at >= ? AND approval_status != 'Rejected'
+       LIMIT 1`
+    )
+    .get(hotel.id, amountPaise, paymentDate, input.paymentMode, cutoffIso)
+  if (dupRecent) {
+    throw new Error('Duplicate payment detected. Please wait a moment before submitting again.')
+  }
+
   const payId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
 
   db.prepare(`
@@ -1682,8 +1767,8 @@ export function getDailyRateHistory(limit = 20): DailyRateHistoryItem[] {
 }
 
 export function updateDailyRate(ratePerKg: number, actor: User): DailyRateInfo {
-  if (!Number.isFinite(ratePerKg) || ratePerKg <= 0) {
-    throw new Error('Chicken rate per KG must be a positive number.')
+  if (!Number.isFinite(ratePerKg) || ratePerKg <= 0 || ratePerKg > 100000) {
+    throw new Error('Chicken rate per KG must be a positive number up to ₹1,00,000.')
   }
 
   const db = getConnection()
@@ -1729,5 +1814,129 @@ export function updateDailyRate(ratePerKg: number, actor: User): DailyRateInfo {
   } catch (err) {
     db.exec('ROLLBACK;')
     throw err
+  }
+}
+
+export function recordAuditLog(input: {
+  actor?: User | null
+  actorRole?: string
+  actorName?: string
+  action: string
+  resourceType: string
+  resourceId?: string | null
+  ipAddress?: string | null
+  metadata?: Record<string, unknown> | null
+}): void {
+  try {
+    const db = getConnection()
+    const id = `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+    const safeMeta = input.metadata ? JSON.stringify(redactLogMeta(input.metadata)) : null
+    db.prepare(`
+      INSERT INTO audit_logs (
+        id, actor_id, actor_role, actor_name, action, resource_type, resource_id, ip_address, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.actor?.id || null,
+      input.actor?.role || input.actorRole || 'anonymous',
+      input.actor?.fullName || input.actorName || 'Anonymous',
+      input.action.slice(0, 80),
+      input.resourceType.slice(0, 60),
+      input.resourceId ? String(input.resourceId).slice(0, 120) : null,
+      input.ipAddress ? String(input.ipAddress).slice(0, 64) : null,
+      safeMeta,
+      new Date().toISOString()
+    )
+  } catch {
+    // Audit logging should never break primary business operations
+  }
+}
+
+export function listAuditLogs(limit = 50, offset = 0): AuditLogItem[] {
+  const db = getConnection()
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100)
+  const safeOffset = Math.max(0, Math.floor(offset))
+  const rows = db
+    .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ? OFFSET ?')
+    .all(safeLimit, safeOffset) as any[]
+
+  return rows.map((r) => {
+    let parsedMeta: Record<string, unknown> | null = null
+    if (r.metadata_json) {
+      try {
+        parsedMeta = JSON.parse(r.metadata_json)
+      } catch {
+        parsedMeta = null
+      }
+    }
+    return {
+      id: r.id,
+      actorId: r.actor_id || null,
+      actorRole: r.actor_role || 'anonymous',
+      actorName: r.actor_name || 'Anonymous',
+      action: r.action,
+      resourceType: r.resource_type,
+      resourceId: r.resource_id || null,
+      ipAddress: r.ip_address || null,
+      metadata: parsedMeta,
+      createdAt: r.created_at,
+    }
+  })
+}
+
+export function getHotelWhatsappSummary(
+  hotelId: string,
+  targetDate?: string
+): HotelWhatsappSummary | null {
+  const db = getConnection()
+  const hotel = db
+    .prepare('SELECT id, name, opening_balance_paise FROM hotels WHERE id = ?')
+    .get(hotelId) as { id: string; name: string; opening_balance_paise: number } | undefined
+  if (!hotel) return null
+
+  const date = targetDate || getISTDate(0)
+  const billAgg = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN bill_date = ? THEN 1 ELSE 0 END), 0) AS today_count,
+         COALESCE(SUM(CASE WHEN bill_date = ? THEN final_payable_paise ELSE 0 END), 0) AS today_paise,
+         COALESCE(SUM(CASE WHEN bill_date < ? THEN final_payable_paise ELSE 0 END), 0) AS prev_paise,
+         COALESCE(SUM(final_payable_paise), 0) AS total_paise
+       FROM bills
+       WHERE hotel_id = ?`
+    )
+    .get(date, date, date, hotelId) as any
+
+  // Sum strictly from payments WHERE approval_status = 'Approved' (includes bill-time advances; zero double-counting)
+  const payAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount_paise), 0) AS approved_paise
+       FROM payments
+       WHERE hotel_id = ? AND approval_status = 'Approved'`
+    )
+    .get(hotelId) as any
+
+  const openingPaise = Math.max(0, Number(hotel.opening_balance_paise || 0))
+  const todayPaise = Number(billAgg?.today_paise || 0)
+  const prevPaise = Number(billAgg?.prev_paise || 0)
+  const totalBillsPaise = Number(billAgg?.total_paise || 0)
+  const approvedPaidPaise = Number(payAgg?.approved_paise || 0)
+
+  const totalObligationPaise = openingPaise + totalBillsPaise
+  const outstandingPaise = Math.max(0, totalObligationPaise - approvedPaidPaise)
+  const advanceCreditPaise = Math.max(0, approvedPaidPaise - totalObligationPaise)
+
+  return {
+    hotelId: hotel.id,
+    hotelName: hotel.name,
+    date,
+    todayBillCount: Number(billAgg?.today_count || 0),
+    todayBillTotal: paiseToRupees(todayPaise),
+    openingBalance: paiseToRupees(openingPaise),
+    previousBillsTotal: paiseToRupees(prevPaise),
+    totalBills: paiseToRupees(totalBillsPaise),
+    approvedPaymentsTotal: paiseToRupees(approvedPaidPaise),
+    outstandingBalance: paiseToRupees(outstandingPaise),
+    advanceCredit: paiseToRupees(advanceCreditPaise),
   }
 }

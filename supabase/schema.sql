@@ -184,6 +184,28 @@ CREATE TABLE IF NOT EXISTS public.app_meta (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT,
+  actor_role TEXT NOT NULL DEFAULT 'anonymous',
+  actor_name TEXT NOT NULL DEFAULT 'Anonymous',
+  action TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id TEXT,
+  ip_address TEXT,
+  metadata_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+  ON public.audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action
+  ON public.audit_logs(action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
+  ON public.audit_logs(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_dedup
+  ON public.payments(hotel_id, amount_paise, payment_date, payment_mode, created_at DESC);
+
 -- ------------------------------------------------------------------------------
 -- 2. RPC & RLS HELPERS
 -- ------------------------------------------------------------------------------
@@ -249,22 +271,38 @@ ALTER TABLE public.bills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bill_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
 GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO service_role;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+REVOKE ALL ON TABLE
   public.hotels,
+  public.hotel_opening_balance_history,
+  public.users,
   public.daily_rates,
   public.daily_rate_history,
   public.bills,
   public.bill_items,
   public.payments,
   public.bill_sequence,
-  public.app_meta
+  public.app_meta,
+  public.audit_logs
+FROM anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.hotels,
+  public.daily_rates,
+  public.bills,
+  public.bill_items
 TO authenticated;
+
+GRANT SELECT, INSERT, UPDATE ON TABLE public.payments TO authenticated;
+GRANT SELECT ON TABLE public.daily_rate_history, public.hotel_opening_balance_history, public.audit_logs TO authenticated;
+REVOKE DELETE ON TABLE public.payments FROM authenticated;
+REVOKE ALL ON TABLE public.bill_sequence, public.app_meta FROM authenticated;
 
 REVOKE ALL ON TABLE public.users FROM anon;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE public.users FROM authenticated;
@@ -381,6 +419,11 @@ DROP POLICY IF EXISTS "opening_balance_history_hotel_select" ON public.hotel_ope
 CREATE POLICY "opening_balance_history_hotel_select"
   ON public.hotel_opening_balance_history FOR SELECT TO authenticated
   USING (hotel_id = public.current_hotel_id());
+
+DROP POLICY IF EXISTS "audit_logs_owner_select" ON public.audit_logs;
+CREATE POLICY "audit_logs_owner_select"
+  ON public.audit_logs FOR SELECT TO authenticated
+  USING (public.current_app_role() = 'owner');
 
 -- ------------------------------------------------------------------------------
 -- 4. SUPABASE REALTIME & STORAGE BUCKET

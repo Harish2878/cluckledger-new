@@ -3,6 +3,14 @@ import ExcelJS from 'exceljs'
 import { requireAuth, requireOwner } from '@/lib/route-guard'
 import { getReportData } from '@/lib/db'
 import { APP_NAME, DEFAULT_SHOP_ADDRESS, DEFAULT_SHOP_CONTACT, DEFAULT_SHOP_NAME } from '@/lib/branding'
+import {
+  isValidIsoDate,
+  neutralizeSpreadsheetFormula,
+  PRIVATE_NO_STORE_HEADERS,
+  safeJsonError,
+} from '@/lib/security'
+
+const VALID_PERIODS = new Set(['daily', 'weekly', 'monthly', 'custom'])
 
 export async function GET(req: NextRequest) {
   const user = await requireOwner(req)
@@ -10,16 +18,36 @@ export async function GET(req: NextRequest) {
     const auth = await requireAuth(req)
     return NextResponse.json(
       { error: auth ? 'Forbidden: Shop Owner access required' : 'Unauthorized' },
-      { status: auth ? 403 : 401 }
+      { status: auth ? 403 : 401, headers: PRIVATE_NO_STORE_HEADERS }
     )
   }
 
   try {
     const sp = new URL(req.url).searchParams
-    const period = (sp.get('period') || 'daily') as 'daily' | 'weekly' | 'monthly' | 'custom'
+    const rawPeriod = sp.get('period') || 'daily'
+    if (!VALID_PERIODS.has(rawPeriod)) {
+      return NextResponse.json(
+        { error: 'Invalid report period.' },
+        { status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+      )
+    }
+    const period = rawPeriod as 'daily' | 'weekly' | 'monthly' | 'custom'
     const from = sp.get('from') || undefined
     const to = sp.get('to') || undefined
     const exportType = sp.get('export')
+
+    if (from && !isValidIsoDate(from)) {
+      return NextResponse.json(
+        { error: 'Invalid from date (expected YYYY-MM-DD).' },
+        { status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+      )
+    }
+    if (to && !isValidIsoDate(to)) {
+      return NextResponse.json(
+        { error: 'Invalid to date (expected YYYY-MM-DD).' },
+        { status: 400, headers: PRIVATE_NO_STORE_HEADERS }
+      )
+    }
 
     const report = await getReportData(period, from, to)
 
@@ -43,11 +71,15 @@ export async function GET(req: NextRequest) {
         { header: 'Outstanding (₹)', key: 'outstandingBalance', width: 16 },
       ]
 
-      summarySheet.insertRow(1, [`${APP_NAME} | ${user.shopName || DEFAULT_SHOP_NAME} - ${period.toUpperCase()} REPORT (${report.fromDate} to ${report.toDate})`])
+      summarySheet.insertRow(1, [
+        neutralizeSpreadsheetFormula(
+          `${APP_NAME} | ${user.shopName || DEFAULT_SHOP_NAME} - ${period.toUpperCase()} REPORT (${report.fromDate} to ${report.toDate})`
+        ),
+      ])
       summarySheet.getRow(1).font = { bold: true, size: 13 }
       summarySheet.insertRow(2, [
-        `Address: ${user.shopAddress || DEFAULT_SHOP_ADDRESS}`,
-        `Contact: ${user.shopContact || DEFAULT_SHOP_CONTACT}`,
+        neutralizeSpreadsheetFormula(`Address: ${user.shopAddress || DEFAULT_SHOP_ADDRESS}`),
+        neutralizeSpreadsheetFormula(`Contact: ${user.shopContact || DEFAULT_SHOP_CONTACT}`),
         `Total Sales: ₹${report.totalSales.toFixed(2)}`,
         `Received: ₹${report.totalAmountReceived.toFixed(2)}`,
         `Outstanding: ₹${report.totalPendingPayments.toFixed(2)}`,
@@ -60,8 +92,8 @@ export async function GET(req: NextRequest) {
 
       report.hotelWiseSales.forEach((h) => {
         summarySheet.addRow({
-          hotelName: h.hotelName,
-          mobile: h.mobile,
+          hotelName: neutralizeSpreadsheetFormula(h.hotelName),
+          mobile: neutralizeSpreadsheetFormula(h.mobile),
           defaultDiscountPerKg: h.defaultDiscountPerKg,
           ordersCount: h.ordersCount,
           totalKg: h.totalKg,
@@ -93,10 +125,14 @@ export async function GET(req: NextRequest) {
 
       report.bills.forEach((b) => {
         billsSheet.addRow({
-          billNo: b.billNo,
+          billNo: neutralizeSpreadsheetFormula(b.billNo),
           date: b.date,
-          hotelName: b.hotelName,
-          itemsSummary: b.items.map((it) => `${it.itemName} (${it.quantityKg}kg @ ₹${it.finalRatePerKg})`).join('; '),
+          hotelName: neutralizeSpreadsheetFormula(b.hotelName),
+          itemsSummary: neutralizeSpreadsheetFormula(
+            b.items
+              .map((it) => `${it.itemName} (${it.quantityKg}kg @ ₹${it.finalRatePerKg})`)
+              .join('; ')
+          ),
           totalQuantityKg: b.totalQuantityKg,
           totalOriginalAmount: b.totalOriginalAmount,
           totalDiscountAmount: b.totalDiscountAmount,
@@ -113,12 +149,13 @@ export async function GET(req: NextRequest) {
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="CluckLedger_Report_${period}_${report.fromDate}.xlsx"`,
+          ...PRIVATE_NO_STORE_HEADERS,
         },
       })
     }
 
-    return NextResponse.json({ success: true, report })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Failed to generate report' }, { status: 500 })
+    return NextResponse.json({ success: true, report }, { headers: PRIVATE_NO_STORE_HEADERS })
+  } catch (err) {
+    return safeJsonError(err, 'Failed to generate report', 500, 'reports.get')
   }
 }
