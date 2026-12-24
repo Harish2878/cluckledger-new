@@ -36,7 +36,7 @@ import {
   rupeesToPaise,
 } from './calculations'
 import { broadcastDailyRate, broadcastPaymentUpdate } from './rate-bus'
-import { redactLogMeta } from './security'
+import { logServerError, redactLogMeta } from './security'
 import {
   DEFAULT_SHOP_ADDRESS,
   DEFAULT_SHOP_CONTACT,
@@ -302,26 +302,105 @@ export async function supabaseGetUserByAuthUid(authUid: string, email?: string |
   return null
 }
 
+function isSyntheticInternalEmail(email: string): boolean {
+  const lower = String(email || '').trim().toLowerCase()
+  return lower.endsWith('@hotel.chickenshop.in') || lower.endsWith('@chickenshop.in')
+}
+
 export async function supabaseInitiatePasswordReset(
   usernameOrEmail: string,
-  req?: NextRequest
+  _req?: NextRequest
 ): Promise<{
   found: boolean
   code?: string
   maskedEmail?: string
+  errorStatus?: number
+  errorMessage?: string
 }> {
   await ensureSupabaseSeeded()
   const profile = await findProfileByIdentifier(usernameOrEmail)
   if (!profile) return { found: false }
 
-  const authClient = req ? createSupabaseRouteAuthClient(req).supabase : createEphemeralAuthClient()
-  const { error } = await authClient.auth.resetPasswordForEmail(profile.email)
-  if (error) {
-    throw new Error(error.message)
+  const email = String(profile.email || '').trim()
+  if (isSyntheticInternalEmail(email)) {
+    return {
+      found: true,
+      errorStatus: 400,
+      errorMessage:
+        'This account uses a username-only login without an external email inbox. Please contact the Shop Owner to reset your password.',
+    }
   }
 
-  const [local, domain] = String(profile.email || 'user@chickenshop.in').split('@')
-  const maskedEmail = `${local.slice(0, 2)}***@${domain || 'chickenshop.in'}`
+  const resendKey = (process.env.RESEND_API_KEY || '').trim()
+  if (resendKey) {
+    const sb = getSupabaseAdmin()
+    const { data: linkData, error: linkErr } = await sb.auth.admin.generateLink({
+      type: 'recovery',
+      email,
+    })
+    const otp = linkData?.properties?.email_otp
+    if (linkErr || !otp) {
+      logServerError('supabase.generateRecoveryLink', linkErr || new Error('Missing email_otp'))
+      return {
+        found: true,
+        errorStatus: 502,
+        errorMessage:
+          'Unable to generate a verification code right now. Please try again later or contact the Shop Owner.',
+      }
+    }
+
+    const fromEmail = (process.env.RESEND_FROM_EMAIL || 'CluckLedger <onboarding@resend.dev>').trim()
+    const emailRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [email],
+        subject: 'CluckLedger Password Reset Verification Code',
+        text: `Your CluckLedger password reset verification code is: ${otp}\n\nEnter this 6-digit code on the Reset Password screen. If you did not request this, you can ignore this email.`,
+      }),
+    })
+    if (!emailRes.ok) {
+      logServerError('resend.sendResetEmail', new Error(`HTTP ${emailRes.status}`))
+      return {
+        found: true,
+        errorStatus: 502,
+        errorMessage:
+          'Unable to deliver the verification code email right now. Please try again later or contact the Shop Owner.',
+      }
+    }
+  } else {
+    const authClient = createEphemeralAuthClient()
+    const { error } = await authClient.auth.resetPasswordForEmail(email)
+    if (error) {
+      logServerError('supabase.resetPasswordForEmail', error, {
+        code: (error as any).code,
+        status: (error as any).status,
+      })
+      const status = Number((error as any).status || 0)
+      const code = String((error as any).code || '')
+      if (status === 429 || code === 'over_email_send_rate_limit') {
+        return {
+          found: true,
+          errorStatus: 429,
+          errorMessage:
+            'Email sending limit reached. Please wait a few minutes and try again, or contact the Shop Owner to reset your password.',
+        }
+      }
+      return {
+        found: true,
+        errorStatus: 502,
+        errorMessage:
+          'Unable to deliver the verification code email right now. Please try again later or contact the Shop Owner.',
+      }
+    }
+  }
+
+  const [local, domain] = email.split('@')
+  const maskedEmail = `${local.slice(0, 2)}***@${domain || 'hotel.in'}`
   return { found: true, maskedEmail }
 }
 
@@ -329,7 +408,7 @@ export async function supabaseCompletePasswordReset(
   usernameOrEmail: string,
   resetCode: string,
   newPassword: string,
-  req?: NextRequest
+  _req?: NextRequest
 ): Promise<{ success: boolean; error?: string }> {
   await ensureSupabaseSeeded()
   const sb = getSupabaseAdmin()
@@ -342,14 +421,17 @@ export async function supabaseCompletePasswordReset(
     return { success: false, error: 'New password must be between 8 and 128 characters.' }
   }
 
-  const authClient = req ? createSupabaseRouteAuthClient(req).supabase : createEphemeralAuthClient()
+  const authClient = createEphemeralAuthClient()
   const { data, error } = await authClient.auth.verifyOtp({
     email: profile.email,
     token: resetCode.trim(),
     type: 'recovery',
   })
   if (error || !data.user) {
-    return { success: false, error: error?.message || 'Invalid or expired Supabase recovery code.' }
+    return {
+      success: false,
+      error: 'Invalid or expired verification code. Please request a new code.',
+    }
   }
 
   const { error: updErr } = await sb.auth.admin.updateUserById(profile.auth_user_id, {

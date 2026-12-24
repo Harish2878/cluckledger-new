@@ -52,7 +52,16 @@ export async function getUserByAuthUid(authUid: string, email?: string | null): 
   return null
 }
 
-export async function initiatePasswordReset(usernameOrEmail: string, req?: NextRequest) {
+export async function initiatePasswordReset(
+  usernameOrEmail: string,
+  req?: NextRequest
+): Promise<{
+  found: boolean
+  code?: string
+  maskedEmail?: string
+  errorStatus?: number
+  errorMessage?: string
+}> {
   if (isSupabaseConfigured()) {
     return supabaseDb.supabaseInitiatePasswordReset(usernameOrEmail, req)
   }

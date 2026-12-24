@@ -46,8 +46,19 @@ export async function POST(req: NextRequest) {
       action: 'password_reset_requested',
       resourceType: 'auth',
       ipAddress: ip,
-      metadata: { identifier: usernameOrEmail.toLowerCase(), found: result.found },
+      metadata: {
+        identifier: usernameOrEmail.toLowerCase(),
+        found: result.found,
+        errorStatus: result.errorStatus || null,
+      },
     })
+
+    if (result.errorStatus && result.errorMessage) {
+      return NextResponse.json(
+        { error: result.errorMessage },
+        { status: result.errorStatus, headers: PRIVATE_NO_STORE_HEADERS }
+      )
+    }
 
     // Always return a generic 200 response to prevent account enumeration
     const genericMsg =

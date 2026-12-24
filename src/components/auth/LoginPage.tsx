@@ -424,14 +424,14 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
               <form onSubmit={handleResetConfirm} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
-                    6-Digit Verification Code
+                    Verification Code
                   </label>
                   <input
                     type="text"
                     required
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value)}
-                    placeholder="Enter 6-digit code"
+                    placeholder="Enter verification code"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0b192c]"
                   />
                 </div>
@@ -444,10 +444,10 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     <input
                       type={showNewPassword ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={8}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
+                      placeholder="Minimum 8 characters"
                       className="w-full px-3.5 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0b192c]"
                     />
                     <button
