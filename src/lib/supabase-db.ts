@@ -36,7 +36,7 @@ import {
   rupeesToPaise,
 } from './calculations'
 import { broadcastDailyRate, broadcastPaymentUpdate } from './rate-bus'
-import { logServerError, redactLogMeta } from './security'
+import { getAppBaseUrl, logServerError, redactLogMeta } from './security'
 import {
   DEFAULT_SHOP_ADDRESS,
   DEFAULT_SHOP_CONTACT,
@@ -309,7 +309,7 @@ function isSyntheticInternalEmail(email: string): boolean {
 
 export async function supabaseInitiatePasswordReset(
   usernameOrEmail: string,
-  _req?: NextRequest
+  req?: NextRequest
 ): Promise<{
   found: boolean
   code?: string
@@ -331,16 +331,21 @@ export async function supabaseInitiatePasswordReset(
     }
   }
 
+  const appBaseUrl = getAppBaseUrl(req)
+  const redirectTo = `${appBaseUrl}/auth/callback?next=/reset-password`
+
   const resendKey = (process.env.RESEND_API_KEY || '').trim()
   if (resendKey) {
     const sb = getSupabaseAdmin()
     const { data: linkData, error: linkErr } = await sb.auth.admin.generateLink({
       type: 'recovery',
       email,
+      options: { redirectTo },
     })
+    const actionLink = linkData?.properties?.action_link
     const otp = linkData?.properties?.email_otp
-    if (linkErr || !otp) {
-      logServerError('supabase.generateRecoveryLink', linkErr || new Error('Missing email_otp'))
+    if (linkErr || (!actionLink && !otp)) {
+      logServerError('supabase.generateRecoveryLink', linkErr || new Error('Missing recovery link'))
       return {
         found: true,
         errorStatus: 502,
@@ -359,8 +364,16 @@ export async function supabaseInitiatePasswordReset(
       body: JSON.stringify({
         from: fromEmail,
         to: [email],
-        subject: 'CluckLedger Password Reset Verification Code',
-        text: `Your CluckLedger password reset verification code is: ${otp}\n\nEnter this 6-digit code on the Reset Password screen. If you did not request this, you can ignore this email.`,
+        subject: 'CluckLedger — Reset Your Password',
+        text: [
+          'Click the link below to reset your CluckLedger password:',
+          actionLink || redirectTo,
+          '',
+          otp ? `Or enter this verification code: ${otp}` : '',
+          'If you did not request this password reset, you can ignore this email.',
+        ]
+          .filter(Boolean)
+          .join('\n'),
       }),
     })
     if (!emailRes.ok) {
@@ -374,7 +387,7 @@ export async function supabaseInitiatePasswordReset(
     }
   } else {
     const authClient = createEphemeralAuthClient()
-    const { error } = await authClient.auth.resetPasswordForEmail(email)
+    const { error } = await authClient.auth.resetPasswordForEmail(email, { redirectTo })
     if (error) {
       logServerError('supabase.resetPasswordForEmail', error, {
         code: (error as any).code,

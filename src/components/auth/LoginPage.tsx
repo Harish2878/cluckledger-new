@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Eye,
   EyeOff,
@@ -35,6 +35,15 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const sp = new URLSearchParams(window.location.search)
+    if (sp.get('reset') === 'success') {
+      setSuccessMsg('Password updated successfully! You can now sign in with your new password.')
+      window.history.replaceState({}, '', '/')
+    }
+  }, [])
 
   // Forgot / Reset Password Form
   const [resetIdentifier, setResetIdentifier] = useState('')
@@ -87,8 +96,8 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
       setSuccessMsg(
         data.message ||
           (data.maskedEmail
-            ? `If an account matches, a recovery code has been sent to ${data.maskedEmail}.`
-            : 'If an account matches that username or email, a password recovery code has been sent.')
+            ? `Password reset link sent to ${data.maskedEmail}. Check your email and click the Reset Password link.`
+            : 'If an account matches that username or email, a password reset link has been sent to your email.')
       )
       setMode('reset')
     } catch (err: any) {

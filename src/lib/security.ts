@@ -356,6 +356,50 @@ export function shouldUseSecureCookie(req?: NextRequest | Request): boolean {
   return process.env.NODE_ENV === 'production'
 }
 
+/**
+ * Resolves the canonical public base URL for auth callbacks & password reset links.
+ * Never hardcodes localhost in production.
+ */
+export function getAppBaseUrl(req?: NextRequest | Request): string {
+  const configured = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured
+  }
+
+  if (req) {
+    const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+    const host = forwardedHost || req.headers.get('host')?.trim()
+    if (host && !host.startsWith('0.0.0.0')) {
+      const protoHeader = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+      const isLocalHost = host.startsWith('localhost') || host.startsWith('127.0.0.1')
+      const proto = protoHeader || (isLocalHost ? 'http' : 'https')
+      return `${proto}://${host}`
+    }
+    try {
+      const parsed = new URL(req.url)
+      if (parsed.origin && !parsed.hostname.includes('0.0.0.0')) {
+        return parsed.origin
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  const vercelProd = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim()
+  if (vercelProd) return `https://${vercelProd.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+
+  const vercelUrl = (process.env.VERCEL_URL || '').trim()
+  if (vercelUrl) return `https://${vercelUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+
+  return 'http://localhost:3000'
+}
+
 export function validateEnvironmentSummary(): {
   mode: 'supabase' | 'sqlite'
   warnings: string[]
