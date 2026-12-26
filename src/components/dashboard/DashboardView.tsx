@@ -618,8 +618,13 @@ export default function DashboardView({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-mono text-xs font-black text-[#0b192c]">{b.billNo}</div>
-                    <div className="text-sm font-bold text-slate-900 truncate">{b.hotelName}</div>
-                    <div className="text-[11px] text-slate-500">{formatDateIN(b.date)} • {b.totalQuantityKg.toFixed(1)} KG</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200/80 text-[11px] font-bold">
+                        {formatDateIN(b.date)}
+                      </span>
+                      <span className="text-[11px] text-slate-500 font-medium">• {b.totalQuantityKg.toFixed(1)} KG</span>
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 truncate mt-0.5">{b.hotelName}</div>
                   </div>
                   <button
                     type="button"
@@ -657,7 +662,11 @@ export default function DashboardView({
                   <tr key={b.id} className="hover:bg-slate-50">
                     <td className="py-2.5 font-mono font-bold text-[#0b192c] whitespace-nowrap">
                       {b.billNo}
-                      <span className="block text-[10px] font-sans font-normal text-slate-400">{formatDateIN(b.date)}</span>
+                      <div className="mt-0.5">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200/80 font-sans text-[11px] font-bold">
+                          {formatDateIN(b.date)}
+                        </span>
+                      </div>
                     </td>
                     <td className="py-2.5 font-bold text-slate-800">{b.hotelName}</td>
                     <td className="py-2.5 text-right font-semibold">{b.totalQuantityKg.toFixed(1)}</td>
