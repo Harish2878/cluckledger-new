@@ -30,8 +30,10 @@ import {
   User,
 } from '@/types'
 import { Settings, X, AlertCircle, CheckCircle2, Printer } from 'lucide-react'
+import { useTheme } from '@/components/theme/ThemeProvider'
 
 export default function App() {
+  const { syncUserScope } = useTheme()
   const [user, setUser] = useState<User | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard')
@@ -102,6 +104,12 @@ export default function App() {
       active = false
     }
   }, [])
+
+  // Sync per-user theme preference on login/logout
+  useEffect(() => {
+    if (!authChecked) return
+    syncUserScope(user?.id ?? null)
+  }, [authChecked, user?.id, syncUserScope])
 
   // 2. Load strictly role-appropriate data from server
   const fetchAllData = useCallback(
@@ -414,7 +422,7 @@ export default function App() {
   const effectiveDailyRatePerKg = dailyRate?.ratePerKg ?? summary?.dailyRate?.ratePerKg ?? 0
 
   return (
-    <div className="print-root min-h-screen bg-[#f4f7fb] flex flex-col">
+    <div className="print-root min-h-screen bg-[#f4f7fb] dark:bg-[#081220] flex flex-col">
       <div className={`flex-1 flex flex-col ${activeInvoiceBill ? 'no-print' : ''}`}>
         <Header
           user={user}

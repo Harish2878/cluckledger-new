@@ -14,6 +14,7 @@ import {
   Mail,
 } from 'lucide-react'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
+import ThemeToggle from '@/components/theme/ThemeToggle'
 import { APP_CHECKOUT_TAGLINE, APP_NAME, APP_TAGLINE } from '@/lib/branding'
 import { getSafeBrowserClient } from '@/utils/supabase/client'
 
@@ -207,13 +208,16 @@ function ResetPasswordContent() {
 
       <div className="md:col-span-7 flex-1 flex items-center justify-center p-5 sm:p-10 bg-slate-50 md:bg-white">
         <div className="w-full max-w-md space-y-6 bg-white md:bg-transparent p-5 sm:p-6 md:p-0 rounded-2xl shadow-sm md:shadow-none border border-slate-200 md:border-none">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-[#0b192c]"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Login</span>
-          </Link>
+          <div className="flex items-center justify-between gap-2">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-[#0b192c]"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Login</span>
+            </Link>
+            <ThemeToggle showLabelsOnMobile />
+          </div>
 
           {checking ? (
             <div className="py-10 text-center space-y-3">

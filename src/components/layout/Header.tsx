@@ -4,6 +4,7 @@ import React from 'react'
 import { Plus, LogOut, Calendar, Phone, Settings, Menu, MapPin } from 'lucide-react'
 import { User } from '@/types'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
+import ThemeToggle from '@/components/theme/ThemeToggle'
 import {
   APP_NAME,
   APP_TAGLINE,
@@ -95,7 +96,9 @@ export default function Header({
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <ThemeToggle />
+
         <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold">
           <Calendar className="w-3.5 h-3.5 text-red-600" />
           <span>{todayStr}</span>

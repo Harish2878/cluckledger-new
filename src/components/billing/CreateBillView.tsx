@@ -67,7 +67,7 @@ export default function CreateBillView({
     {
       id: 'row_1',
       itemName: '',
-      quantityKg: '10',
+      quantityKg: '0',
       originalRatePerKg: baseRateStr,
       discountPerKg: initialDiscount,
     },
@@ -180,7 +180,7 @@ export default function CreateBillView({
       {
         id: newId,
         itemName: '',
-        quantityKg: '10',
+        quantityKg: '0',
         originalRatePerKg: dailyRatePerKg > 0 ? String(dailyRatePerKg) : '',
         discountPerKg: String(effectiveDefaultDiscount),
       },

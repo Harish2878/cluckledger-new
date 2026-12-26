@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { User } from '@/types'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
+import ThemeToggle from '@/components/theme/ThemeToggle'
 import {
   APP_CHECKOUT_TAGLINE,
   APP_NAME,
@@ -206,7 +207,10 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
       </div>
 
       {/* Right Clean White Unified Login Panel (Strictly No Role Selection) */}
-      <div className="flex-1 md:col-span-7 bg-slate-50 md:bg-white text-slate-900 flex items-center justify-center p-4 sm:p-8 lg:p-16">
+      <div className="flex-1 md:col-span-7 bg-slate-50 md:bg-white text-slate-900 flex flex-col items-center justify-center p-4 sm:p-8 lg:p-16 relative">
+        <div className="w-full max-w-md flex justify-end mb-3 md:mb-4">
+          <ThemeToggle showLabelsOnMobile />
+        </div>
         <div className="w-full max-w-md bg-white md:bg-transparent p-6 sm:p-8 md:p-0 rounded-3xl md:rounded-none border border-slate-200/80 md:border-0 shadow-lg md:shadow-none">
           {mode === 'login' && (
             <div className="space-y-5">
