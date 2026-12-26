@@ -27,7 +27,6 @@ import PendingApprovalsSection from '@/components/payments/PendingApprovalsSecti
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
 import WhatsAppShareModal from '@/components/dashboard/WhatsAppShareModal'
 import OwnerOrderRequestsSection from '@/components/dashboard/OwnerOrderRequestsSection'
-import PushNotificationToggle from '@/components/portal/PushNotificationToggle'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 import {
   APP_CHECKOUT_TAGLINE,
@@ -206,8 +205,6 @@ export default function DashboardView({
         </div>
 
         <div className="relative z-10 w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <PushNotificationToggle />
-
           <button
             type="button"
             id="btn-share-whatsapp"

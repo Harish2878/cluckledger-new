@@ -36,7 +36,6 @@ import {
 import { formatDateIN, formatDateTimeIST, formatINR, formatTimeIST, getISTDate } from '@/lib/calculations'
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
-import PushNotificationToggle from '@/components/portal/PushNotificationToggle'
 import HotelOrderRequestsSection from '@/components/portal/HotelOrderRequestsSection'
 import {
   APP_CHECKOUT_TAGLINE,
@@ -422,8 +421,6 @@ export default function HotelPortalView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto shrink-0">
-          <PushNotificationToggle />
-
           <button
             type="button"
             id="btn-hotel-submit-payment"
