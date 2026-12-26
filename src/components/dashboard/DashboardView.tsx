@@ -21,12 +21,11 @@ import {
   Building2,
   MessageCircle,
 } from 'lucide-react'
-import { Bill, DailyRateHistoryItem, DailyRateInfo, DashboardSummary, OrderRequest, PaymentRecord, User } from '@/types'
+import { Bill, DailyRateHistoryItem, DailyRateInfo, DashboardSummary, PaymentRecord, User } from '@/types'
 import { formatDateIN, formatDateTimeIST, formatINR } from '@/lib/calculations'
 import PendingApprovalsSection from '@/components/payments/PendingApprovalsSection'
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
 import WhatsAppShareModal from '@/components/dashboard/WhatsAppShareModal'
-import OwnerOrderRequestsSection from '@/components/dashboard/OwnerOrderRequestsSection'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 import {
   APP_CHECKOUT_TAGLINE,
@@ -42,7 +41,6 @@ interface DashboardViewProps {
   summary: DashboardSummary | null
   dailyRate: DailyRateInfo | null
   rateHistory: DailyRateHistoryItem[]
-  orders: OrderRequest[]
   loading: boolean
   onRefresh: () => void
   onUpdateDailyRate: (ratePerKg: number) => Promise<void>
@@ -59,7 +57,6 @@ export default function DashboardView({
   summary,
   dailyRate,
   rateHistory,
-  orders,
   loading,
   onRefresh,
   onUpdateDailyRate,
@@ -579,9 +576,6 @@ export default function DashboardView({
           </div>
         </div>
       </div>
-
-      {/* Real-Time Hotel Order Requests (Notify Owner & Adjust Final Quantities) */}
-      <OwnerOrderRequestsSection orders={orders} onRefresh={onRefresh} />
 
       {/* Real-Time Pending Hotel Payment Approvals on Owner Dashboard */}
       {summary.pendingPayments.length > 0 && (

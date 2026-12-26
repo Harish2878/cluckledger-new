@@ -26,7 +26,6 @@ import {
   DashboardSummary,
   Hotel,
   HotelPortalSummary,
-  OrderRequest,
   PaymentRecord,
   User,
 } from '@/types'
@@ -46,8 +45,6 @@ export default function App() {
   const [hotels, setHotels] = useState<Hotel[]>([])
   const [bills, setBills] = useState<Bill[]>([])
   const [payments, setPayments] = useState<PaymentRecord[]>([])
-  const [orders, setOrders] = useState<OrderRequest[]>([])
-  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0)
   const [itemSuggestions, setItemSuggestions] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
 
@@ -112,14 +109,13 @@ export default function App() {
       if (!user) return
       if (!opts?.silent) setLoading(true)
       try {
-        const [dashRes, hotelsRes, billsRes, payRes, rateRes, settingsRes, ordersRes] = await Promise.all([
+        const [dashRes, hotelsRes, billsRes, payRes, rateRes, settingsRes] = await Promise.all([
           fetch('/api/dashboard'),
           fetch('/api/hotels'),
           fetch('/api/bills'),
           fetch('/api/payments'),
           fetch('/api/rate'),
           fetch('/api/settings'),
-          fetch('/api/orders'),
         ])
 
         if (dashRes.status === 401) {
@@ -127,14 +123,13 @@ export default function App() {
           return
         }
 
-        const [dashData, hotelsData, billsData, payData, rateData, settingsData, ordersData] = await Promise.all([
+        const [dashData, hotelsData, billsData, payData, rateData, settingsData] = await Promise.all([
           dashRes.json(),
           hotelsRes.json(),
           billsRes.json(),
           payRes.json(),
           rateRes.json(),
           settingsRes.json(),
-          ordersRes.json(),
         ])
 
         if (settingsData.success && settingsData.shop) {
@@ -174,15 +169,6 @@ export default function App() {
         if (hotelsData.success) setHotels(hotelsData.hotels)
         if (billsData.success) setBills(billsData.bills)
         if (payData.success) setPayments(payData.payments)
-        if (ordersData.success && Array.isArray(ordersData.orders)) {
-          setOrders(ordersData.orders)
-          if (typeof ordersData.serverNow === 'string') {
-            const srvMs = new Date(ordersData.serverNow).getTime()
-            if (Number.isFinite(srvMs)) {
-              setServerClockOffsetMs(srvMs - Date.now())
-            }
-          }
-        }
       } catch (err) {
         console.error('Failed to fetch data:', err)
       } finally {
@@ -251,13 +237,6 @@ export default function App() {
             .on(
               'postgres_changes',
               { event: '*', schema: 'public', table: 'hotel_opening_balance_history' },
-              () => {
-                fetchAllData({ silent: true })
-              }
-            )
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'order_requests' },
               () => {
                 fetchAllData({ silent: true })
               }
@@ -472,7 +451,6 @@ export default function App() {
                   summary={summary}
                   dailyRate={dailyRate}
                   rateHistory={rateHistory}
-                  orders={orders}
                   loading={loading}
                   onRefresh={() => fetchAllData({ silent: true })}
                   onUpdateDailyRate={handleUpdateDailyRate}
@@ -587,8 +565,6 @@ export default function App() {
               dailyRate={dailyRate}
               bills={bills}
               payments={payments}
-              orders={orders}
-              serverClockOffsetMs={serverClockOffsetMs}
               loading={loading}
               onRefresh={() => fetchAllData({ silent: true })}
               onSelectTab={(tab) => setCurrentTab(tab)}

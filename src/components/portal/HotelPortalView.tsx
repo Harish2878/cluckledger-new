@@ -27,7 +27,6 @@ import {
   Bill,
   DailyRateInfo,
   HotelPortalSummary,
-  OrderRequest,
   PaymentApprovalStatus,
   PaymentMode,
   PaymentRecord,
@@ -36,7 +35,6 @@ import {
 import { formatDateIN, formatDateTimeIST, formatINR, formatTimeIST, getISTDate } from '@/lib/calculations'
 import ReceiptPreviewModal from '@/components/payments/ReceiptPreviewModal'
 import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
-import HotelOrderRequestsSection from '@/components/portal/HotelOrderRequestsSection'
 import {
   APP_CHECKOUT_TAGLINE,
   APP_NAME,
@@ -55,8 +53,6 @@ interface HotelPortalViewProps {
   dailyRate: DailyRateInfo | null
   bills: Bill[]
   payments: PaymentRecord[]
-  orders: OrderRequest[]
-  serverClockOffsetMs?: number
   loading: boolean
   onRefresh: () => void
   onSelectTab: (tab: HotelTab) => void
@@ -95,8 +91,6 @@ export default function HotelPortalView({
   dailyRate,
   bills,
   payments,
-  orders,
-  serverClockOffsetMs = 0,
   loading,
   onRefresh,
   onSelectTab,
@@ -492,12 +486,6 @@ export default function HotelPortalView({
       {activeTab === 'hotel-dashboard' && (
         <>
           {renderBalanceCards()}
-
-          <HotelOrderRequestsSection
-            orders={orders}
-            serverClockOffsetMs={serverClockOffsetMs}
-            onRefresh={onRefresh}
-          />
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Recent Bills */}
