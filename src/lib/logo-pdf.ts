@@ -1,16 +1,15 @@
-import { BRAND_LOGO_SVG } from '@/lib/branding'
+import { BRAND_LOGO_PATH } from '@/lib/branding'
 
 /**
- * Converts our vector CluckLedger chicken silhouette SVG into a high-DPI PNG data URL
- * so jsPDF invoices and reports embed the exact same brand logo cleanly offline.
+ * Loads the official CluckLedger logo image and converts it to a high-DPI PNG data URL
+ * so jsPDF invoices and reports embed the exact same brand logo with original proportions.
  */
 export async function getBrandLogoPngDataUrl(pixelSize = 240): Promise<string | null> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null
   return new Promise((resolve) => {
     try {
-      const svgBlob = new Blob([BRAND_LOGO_SVG], { type: 'image/svg+xml;charset=utf-8' })
-      const url = URL.createObjectURL(svgBlob)
       const img = new Image()
+      img.crossOrigin = 'anonymous'
       img.onload = () => {
         try {
           const canvas = document.createElement('canvas')
@@ -18,24 +17,17 @@ export async function getBrandLogoPngDataUrl(pixelSize = 240): Promise<string | 
           canvas.height = pixelSize
           const ctx = canvas.getContext('2d')
           if (!ctx) {
-            URL.revokeObjectURL(url)
             resolve(null)
             return
           }
           ctx.drawImage(img, 0, 0, pixelSize, pixelSize)
-          const dataUrl = canvas.toDataURL('image/png')
-          URL.revokeObjectURL(url)
-          resolve(dataUrl)
+          resolve(canvas.toDataURL('image/png'))
         } catch {
-          URL.revokeObjectURL(url)
           resolve(null)
         }
       }
-      img.onerror = () => {
-        URL.revokeObjectURL(url)
-        resolve(null)
-      }
-      img.src = url
+      img.onerror = () => resolve(null)
+      img.src = BRAND_LOGO_PATH
     } catch {
       resolve(null)
     }

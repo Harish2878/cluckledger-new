@@ -14,8 +14,11 @@ export const metadata: Metadata = {
   description: `${APP_NAME} · ${APP_TAGLINE} — ${APP_CHECKOUT_TAGLINE} (${DEFAULT_SHOP_NAME})`,
   manifest: '/manifest.webmanifest',
   icons: {
-    icon: '/images/cluckledger-logo.svg',
-    apple: '/images/chicken-logo.png',
+    icon: [
+      { url: '/images/favicon-32.png', sizes: '32x32', type: 'image/png' },
+      { url: '/images/icon-192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: [{ url: '/images/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
 }
 

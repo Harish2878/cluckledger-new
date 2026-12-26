@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { UserRole } from '@/types'
 import { APP_CHECKOUT_TAGLINE, APP_NAME, APP_TAGLINE, DEFAULT_SHOP_NAME } from '@/lib/branding'
+import CluckLedgerLogo from '@/components/branding/CluckLedgerLogo'
 
 export type OwnerNavTab = 'dashboard' | 'create-bill' | 'hotels' | 'payments' | 'bills' | 'reports'
 export type HotelNavTab = 'hotel-dashboard' | 'hotel-bills' | 'hotel-payments'
@@ -64,14 +65,20 @@ export default function Sidebar({
   const content = (
     <div className="h-full flex flex-col justify-between p-4 bg-[#0b192c] text-white">
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between px-3 py-2 mb-2">
-          <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-            {role === 'owner' ? 'Owner Navigation' : 'Hotel Portal'}
-          </span>
+        <div className="flex items-center justify-between px-2.5 py-2 mb-2 rounded-2xl bg-white/[0.04] border border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CluckLedgerLogo size={34} className="shrink-0 shadow-xs" showRing={false} />
+            <div className="min-w-0">
+              <div className="text-xs font-black tracking-tight text-white truncate">{APP_NAME}</div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
+                {role === 'owner' ? 'Owner Navigation' : 'Hotel Portal'}
+              </div>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onCloseMobile}
-            className="md:hidden p-1 text-slate-400 hover:text-white"
+            className="md:hidden p-1 text-slate-400 hover:text-white shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

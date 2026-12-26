@@ -36,8 +36,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/images/chicken-logo.png',
-      badge: '/images/chicken-logo.png',
+      icon: '/images/icon-192.png',
+      badge: '/images/icon-192.png',
       tag: payload.tag,
       renotify: true,
       requireInteraction: false,
