@@ -693,7 +693,7 @@ export default function CreateBillView({
             className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-[#0b192c] rounded-xl font-bold transition inline-flex items-center gap-1.5 border border-slate-200"
           >
             <Plus className="w-3.5 h-3.5 text-red-600 pointer-events-none" />
-            <span className="pointer-events-none">+ Add Another Chicken Item</span>
+            <span className="pointer-events-none">Add Another Chicken Item</span>
           </button>
 
           <div className="flex items-center gap-4">
