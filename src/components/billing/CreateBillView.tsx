@@ -55,13 +55,15 @@ export default function CreateBillView({
   const [selectedHotelId, setSelectedHotelId] = useState(preSelectedHotel?.id || '')
   const [date, setDate] = useState(() => getISTDate(0))
 
+  const initialDiscount = preSelectedHotel ? String(preSelectedHotel.defaultDiscountPerKg) : '0'
   // Track hotel discount & optional one-time bill override (does NOT overwrite hotel default!)
   const [useSpecialBillDiscount, setUseSpecialBillDiscount] = useState(false)
-  const [specialBillDiscountPerKg, setSpecialBillDiscountPerKg] = useState<string>('0')
+  const [specialBillDiscountPerKg, setSpecialBillDiscountPerKg] = useState<string>(initialDiscount)
 
-  const initialDiscount = preSelectedHotel ? String(preSelectedHotel.defaultDiscountPerKg) : '0'
   const baseRateStr = dailyRatePerKg > 0 ? String(dailyRatePerKg) : ''
   const prevBaseRateRef = useRef<string>(baseRateStr)
+  const prevHotelIdRef = useRef<string>(preSelectedHotel?.id || '')
+  const prevHotelDiscRef = useRef<string>(initialDiscount)
 
   const [lines, setLines] = useState<DraftLine[]>([
     {
@@ -109,6 +111,31 @@ export default function CreateBillView({
   }
 
   const selectedHotel = hotels.find((h) => h.id === selectedHotelId) || null
+
+  // Automatically apply and sync the selected hotel's saved default discount when hotel loads or updates
+  useEffect(() => {
+    const nextHotelId = selectedHotel?.id || ''
+    const nextDiscStr = selectedHotel ? String(selectedHotel.defaultDiscountPerKg) : '0'
+    const hotelChanged = prevHotelIdRef.current !== nextHotelId
+    const discountChanged = prevHotelDiscRef.current !== nextDiscStr
+
+    if (!useSpecialBillDiscount && (hotelChanged || discountChanged)) {
+      const oldDiscStr = prevHotelDiscRef.current
+      prevHotelIdRef.current = nextHotelId
+      prevHotelDiscRef.current = nextDiscStr
+      setSpecialBillDiscountPerKg(nextDiscStr)
+      setLines((prev) =>
+        prev.map((row) =>
+          hotelChanged || row.discountPerKg === oldDiscStr || row.discountPerKg === '0'
+            ? { ...row, discountPerKg: nextDiscStr }
+            : row
+        )
+      )
+    } else {
+      prevHotelIdRef.current = nextHotelId
+      prevHotelDiscRef.current = nextDiscStr
+    }
+  }, [selectedHotel, useSpecialBillDiscount])
 
   const effectiveDefaultDiscount = useMemo(() => {
     if (useSpecialBillDiscount) {
