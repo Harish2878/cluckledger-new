@@ -82,7 +82,7 @@ html.dark :where(.bg-white, .bg-white\/95, .bg-white\/90):not(.printable-invoice
   background-color: #0f1f36 !important;
 }
 
-html.dark :where(.bg-slate-50):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.bg-slate-50, .bg-slate-50\/90, .bg-slate-50\/70, .bg-slate-50\/50):not(.printable-invoice-container):not(.printable-invoice-container *) {
   background-color: #13253e !important;
 }
 
@@ -90,12 +90,30 @@ html.dark :where(.bg-slate-100):not(.printable-invoice-container):not(.printable
   background-color: #19304f !important;
 }
 
-html.dark :where(.hover\:bg-slate-50:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.bg-slate-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: #213c61 !important;
+}
+
+html.dark :where(.hover\:bg-slate-50:hover, .hover\:bg-slate-50\/80:hover, .hover\:bg-slate-50\/70:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
   background-color: #162b48 !important;
 }
 
 html.dark :where(.hover\:bg-slate-100:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
   background-color: #1e3759 !important;
+}
+
+html.dark :where(.hover\:bg-slate-200:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: #26456e !important;
+}
+
+html.dark :where(button.bg-\[\#0b192c\], a.bg-\[\#0b192c\]):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: #1d4ed8 !important;
+  color: #ffffff !important;
+}
+
+html.dark :where(button.bg-\[\#0b192c\]:hover, a.bg-\[\#0b192c\]:hover, .hover\:bg-\[\#0b192c\]:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
 }
 
 html.dark :where(.text-\[\#0b192c\], .text-slate-900):not(.printable-invoice-container):not(.printable-invoice-container *) {
@@ -112,6 +130,10 @@ html.dark :where(.text-slate-600):not(.printable-invoice-container):not(.printab
 
 html.dark :where(.text-slate-500, .text-slate-400):not(.printable-invoice-container):not(.printable-invoice-container *) {
   color: #94a3b8 !important;
+}
+
+html.dark :where(.hover\:text-\[\#0b192c\]:hover, .hover\:text-slate-900:hover, .hover\:text-slate-800:hover, .hover\:text-slate-700:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  color: #ffffff !important;
 }
 
 html.dark :where(.border-slate-200, .border-slate-200\/80, .border-slate-200\/70, .border-slate-300):not(.printable-invoice-container):not(.printable-invoice-container *) {
@@ -133,49 +155,66 @@ html.dark :where(input:not([type="checkbox"]):not([type="radio"]):not([type="fil
   color-scheme: dark;
 }
 
+html.dark select option {
+  background-color: #13253e;
+  color: #f8fafc;
+}
+
 html.dark :where(input, textarea)::placeholder {
   color: #94a3b8 !important;
 }
 
 /* Semantic badges & highlights in Dark Mode */
-html.dark :where(.bg-blue-50):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  background-color: rgba(37, 99, 235, 0.2) !important;
+html.dark :where(.bg-blue-50, .bg-blue-100):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(37, 99, 235, 0.22) !important;
 }
-html.dark :where(.text-blue-900, .text-blue-800, .text-blue-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.text-blue-950, .text-blue-900, .text-blue-800, .text-blue-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
   color: #93c5fd !important;
 }
-html.dark :where(.border-blue-200, .border-blue-200\/80):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  border-color: rgba(59, 130, 246, 0.4) !important;
+html.dark :where(.border-blue-300, .border-blue-200, .border-blue-200\/80):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  border-color: rgba(59, 130, 246, 0.42) !important;
 }
 
-html.dark :where(.bg-red-50):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  background-color: rgba(220, 38, 38, 0.18) !important;
+html.dark :where(.bg-red-50, .bg-red-50\/90, .bg-red-50\/70, .bg-red-50\/50, .bg-red-100):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(220, 38, 38, 0.2) !important;
 }
-html.dark :where(.text-red-700, .text-red-600):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.hover\:bg-red-50:hover, .hover\:bg-red-100:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(220, 38, 38, 0.3) !important;
+}
+html.dark :where(.text-red-900, .text-red-800, .text-red-700, .text-red-600):not(.printable-invoice-container):not(.printable-invoice-container *) {
   color: #fca5a5 !important;
 }
-html.dark :where(.border-red-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  border-color: rgba(239, 68, 68, 0.4) !important;
+html.dark :where(.border-red-300, .border-red-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  border-color: rgba(239, 68, 68, 0.42) !important;
 }
 
-html.dark :where(.bg-emerald-50):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  background-color: rgba(16, 185, 129, 0.16) !important;
+html.dark :where(.bg-emerald-50, .bg-emerald-50\/70, .bg-emerald-50\/60, .bg-emerald-50\/50, .bg-emerald-100, .bg-emerald-100\/80):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(16, 185, 129, 0.18) !important;
 }
-html.dark :where(.text-emerald-900, .text-emerald-800, .text-emerald-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.hover\:bg-emerald-100:hover, .hover\:bg-emerald-200:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(16, 185, 129, 0.28) !important;
+}
+html.dark :where(.text-emerald-950, .text-emerald-900, .text-emerald-800, .text-emerald-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
   color: #6ee7b7 !important;
 }
-html.dark :where(.border-emerald-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  border-color: rgba(16, 185, 129, 0.35) !important;
+html.dark :where(.hover\:text-emerald-950:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  color: #a7f3d0 !important;
+}
+html.dark :where(.border-emerald-300, .border-emerald-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  border-color: rgba(16, 185, 129, 0.38) !important;
 }
 
-html.dark :where(.bg-amber-50):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  background-color: rgba(245, 158, 11, 0.16) !important;
+html.dark :where(.bg-amber-50, .bg-amber-50\/70, .bg-amber-50\/50, .bg-amber-50\/40, .bg-amber-100):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  background-color: rgba(245, 158, 11, 0.18) !important;
 }
-html.dark :where(.text-amber-800, .text-amber-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
+html.dark :where(.text-amber-950, .text-amber-900, .text-amber-800, .text-amber-700):not(.printable-invoice-container):not(.printable-invoice-container *) {
   color: #fcd34d !important;
 }
-html.dark :where(.border-amber-200):not(.printable-invoice-container):not(.printable-invoice-container *) {
-  border-color: rgba(245, 158, 11, 0.35) !important;
+html.dark :where(.hover\:text-amber-950:hover):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  color: #fde68a !important;
+}
+html.dark :where(.border-amber-300, .border-amber-200, .border-amber-200\/70):not(.printable-invoice-container):not(.printable-invoice-container *) {
+  border-color: rgba(245, 158, 11, 0.38) !important;
 }
 
 @media print {
