@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS public.bills (
   final_payable_paise BIGINT NOT NULL CHECK (final_payable_paise >= 0),
   amount_paid_paise BIGINT NOT NULL DEFAULT 0 CHECK (amount_paid_paise >= 0),
   remaining_balance_paise BIGINT NOT NULL DEFAULT 0 CHECK (remaining_balance_paise >= 0),
+  previous_outstanding_paise BIGINT CHECK (previous_outstanding_paise >= 0),
+  outstanding_balance_snapshot_paise BIGINT CHECK (outstanding_balance_snapshot_paise >= 0),
   payment_status TEXT NOT NULL CHECK (payment_status IN ('Fully Paid', 'Partially Paid', 'Pending')),
   payment_mode TEXT NOT NULL DEFAULT 'Cash' CHECK (payment_mode IN ('Cash', 'UPI', 'Bank Transfer', 'Credit')),
   notes TEXT,

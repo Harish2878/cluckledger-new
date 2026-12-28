@@ -178,6 +178,8 @@ function initSchema(db: DatabaseSync) {
       final_payable_paise INTEGER NOT NULL,
       amount_paid_paise INTEGER NOT NULL,
       remaining_balance_paise INTEGER NOT NULL,
+      previous_outstanding_paise INTEGER,
+      outstanding_balance_snapshot_paise INTEGER,
       payment_status TEXT NOT NULL,
       payment_mode TEXT NOT NULL,
       notes TEXT,
@@ -348,6 +350,15 @@ function initSchema(db: DatabaseSync) {
     db.exec('ALTER TABLE hotels ADD COLUMN opening_balance_paise INTEGER NOT NULL DEFAULT 0;')
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_opening_balance_history_hotel ON hotel_opening_balance_history(hotel_id, created_at);')
+
+  // Safe migration for historical outstanding balance snapshots on bills table
+  const billCols = db.prepare('PRAGMA table_info(bills)').all() as { name: string }[]
+  if (!billCols.some((c) => c.name === 'previous_outstanding_paise')) {
+    db.exec('ALTER TABLE bills ADD COLUMN previous_outstanding_paise INTEGER;')
+  }
+  if (!billCols.some((c) => c.name === 'outstanding_balance_snapshot_paise')) {
+    db.exec('ALTER TABLE bills ADD COLUMN outstanding_balance_snapshot_paise INTEGER;')
+  }
 }
 
 function seedInitialData(db: DatabaseSync) {
@@ -1036,6 +1047,14 @@ function hydrateBills(db: DatabaseSync, billRows: any[]): Bill[] {
       finalPayableAmount: paiseToRupees(r.final_payable_paise),
       amountPaid: paiseToRupees(r.amount_paid_paise),
       remainingBalance: paiseToRupees(r.remaining_balance_paise),
+      previousOutstandingBalance:
+        r.previous_outstanding_paise !== null && r.previous_outstanding_paise !== undefined
+          ? paiseToRupees(r.previous_outstanding_paise)
+          : null,
+      outstandingBalanceSnapshot:
+        r.outstanding_balance_snapshot_paise !== null && r.outstanding_balance_snapshot_paise !== undefined
+          ? paiseToRupees(r.outstanding_balance_snapshot_paise)
+          : null,
       paymentStatus: r.payment_status as PaymentStatus,
       paymentMode: r.payment_mode as PaymentMode,
       notes: r.notes || undefined,
@@ -1163,13 +1182,32 @@ export function createBill(input: {
     const year = billDate.slice(0, 4) || new Date().getFullYear()
     const billNo = `CS-${year}-${nextSeq}`
 
+    // Capture permanent historical snapshot of the hotel's outstanding balance at invoice creation
+    const prevBillsRow = db
+      .prepare('SELECT COALESCE(SUM(final_payable_paise), 0) AS total FROM bills WHERE hotel_id = ?')
+      .get(hotel.id) as { total: number }
+    const prevPaymentsRow = db
+      .prepare(
+        "SELECT COALESCE(SUM(amount_paise), 0) AS total FROM payments WHERE hotel_id = ? AND approval_status = 'Approved'"
+      )
+      .get(hotel.id) as { total: number }
+    const openingBalancePaise = Math.max(0, Number(hotel.opening_balance_paise || 0))
+    const prevObligationPaise = openingBalancePaise + Math.max(0, Number(prevBillsRow?.total || 0))
+    const prevPaidPaise = Math.max(0, Number(prevPaymentsRow?.total || 0))
+    const previousOutstandingPaise = Math.max(0, prevObligationPaise - prevPaidPaise)
+    const outstandingBalanceSnapshotPaise = Math.max(
+      0,
+      prevObligationPaise + finalPayablePaise - (prevPaidPaise + paidPaise)
+    )
+
     db.prepare(`
       INSERT INTO bills (
         id, bill_no, bill_date, hotel_id, hotel_name, hotel_owner_name, hotel_mobile, hotel_address,
         hotel_default_discount_paise, bill_discount_override_paise,
         total_quantity_grams, total_original_paise, total_discount_paise, final_payable_paise,
-        amount_paid_paise, remaining_balance_paise, payment_status, payment_mode, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        amount_paid_paise, remaining_balance_paise, previous_outstanding_paise, outstanding_balance_snapshot_paise,
+        payment_status, payment_mode, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       billId,
       billNo,
@@ -1189,6 +1227,8 @@ export function createBill(input: {
       finalPayablePaise,
       paidPaise,
       remPaise,
+      previousOutstandingPaise,
+      outstandingBalanceSnapshotPaise,
       status,
       input.paymentMode || 'Cash',
       input.notes?.trim() || null,

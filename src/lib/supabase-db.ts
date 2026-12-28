@@ -1186,6 +1186,14 @@ export async function supabaseListBills(filters?: {
     finalPayableAmount: paiseToRupees(Number(r.final_payable_paise)),
     amountPaid: paiseToRupees(Number(r.amount_paid_paise || 0)),
     remainingBalance: paiseToRupees(Number(r.remaining_balance_paise || 0)),
+    previousOutstandingBalance:
+      r.previous_outstanding_paise !== null && r.previous_outstanding_paise !== undefined
+        ? paiseToRupees(Number(r.previous_outstanding_paise))
+        : null,
+    outstandingBalanceSnapshot:
+      r.outstanding_balance_snapshot_paise !== null && r.outstanding_balance_snapshot_paise !== undefined
+        ? paiseToRupees(Number(r.outstanding_balance_snapshot_paise))
+        : null,
     paymentStatus: r.payment_status as PaymentStatus,
     paymentMode: r.payment_mode as PaymentMode,
     notes: r.notes || undefined,
@@ -1242,6 +1250,14 @@ export async function supabaseGetBillById(id: string): Promise<Bill | null> {
     finalPayableAmount: paiseToRupees(Number(row.final_payable_paise)),
     amountPaid: paiseToRupees(Number(row.amount_paid_paise || 0)),
     remainingBalance: paiseToRupees(Number(row.remaining_balance_paise || 0)),
+    previousOutstandingBalance:
+      row.previous_outstanding_paise !== null && row.previous_outstanding_paise !== undefined
+        ? paiseToRupees(Number(row.previous_outstanding_paise))
+        : null,
+    outstandingBalanceSnapshot:
+      row.outstanding_balance_snapshot_paise !== null && row.outstanding_balance_snapshot_paise !== undefined
+        ? paiseToRupees(Number(row.outstanding_balance_snapshot_paise))
+        : null,
     paymentStatus: row.payment_status as PaymentStatus,
     paymentMode: row.payment_mode as PaymentMode,
     notes: row.notes || undefined,
@@ -1305,6 +1321,34 @@ export async function supabaseCreateBill(input: {
   const remPaise = Math.max(0, finalPayablePaise - paidPaise)
   const status = derivePaymentStatus(finalPayablePaise, paidPaise)
 
+  // Capture permanent historical snapshot of the hotel's outstanding balance at invoice creation
+  const [existingBillsRes, existingPaymentsRes] = await Promise.all([
+    sb.from('bills').select('final_payable_paise').eq('hotel_id', hotel.id),
+    sb
+      .from('payments')
+      .select('amount_paise')
+      .eq('hotel_id', hotel.id)
+      .eq('approval_status', 'Approved'),
+  ])
+  const existingBillsRows = mustData(existingBillsRes, 'createBill.prevBills') || []
+  const existingPaymentsRows = mustData(existingPaymentsRes, 'createBill.prevPayments') || []
+
+  const openingBalancePaise = Math.max(0, Number(hotel.opening_balance_paise || 0))
+  const existingSalesPaise = existingBillsRows.reduce(
+    (s, r) => s + Math.max(0, Number(r.final_payable_paise || 0)),
+    0
+  )
+  const existingPaidPaise = existingPaymentsRows.reduce(
+    (s, r) => s + Math.max(0, Number(r.amount_paise || 0)),
+    0
+  )
+  const prevObligationPaise = openingBalancePaise + existingSalesPaise
+  const previousOutstandingPaise = Math.max(0, prevObligationPaise - existingPaidPaise)
+  const outstandingBalanceSnapshotPaise = Math.max(
+    0,
+    prevObligationPaise + finalPayablePaise - (existingPaidPaise + paidPaise)
+  )
+
   // Atomic invoice sequence via PostgreSQL RPC
   const seqRes = await sb.rpc('next_bill_seq')
   let nextSeq: number
@@ -1345,6 +1389,8 @@ export async function supabaseCreateBill(input: {
       final_payable_paise: finalPayablePaise,
       amount_paid_paise: paidPaise,
       remaining_balance_paise: remPaise,
+      previous_outstanding_paise: previousOutstandingPaise,
+      outstanding_balance_snapshot_paise: outstandingBalanceSnapshotPaise,
       payment_status: status,
       payment_mode: input.paymentMode || 'Cash',
       notes: input.notes?.trim() || null,

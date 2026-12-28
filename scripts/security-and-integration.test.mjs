@@ -900,6 +900,108 @@ async function run() {
       assert.equal(hData.hotel.totalPaid, 1100)
       assert.equal(hData.hotel.outstandingBalance, 3500)
     })
+
+    await test('Invoice historical outstanding balance snapshot remains immutable after payments and new bills', async () => {
+      const reLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '203.0.113.11',
+        },
+        body: JSON.stringify({ username: 'admin', password: adminPass }),
+      })
+      assert.equal(reLogin.status, 200)
+      const freshCookie = extractCookie(reLogin)
+      const headers = { 'Content-Type': 'application/json', Cookie: freshCookie }
+
+      // 1. Register a fresh hotel with ₹5,000 opening balance
+      const snapHotelRes = await fetch(`${BASE_URL}/api/hotels`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Snapshot Test Hotel',
+          ownerName: 'Snap Owner',
+          mobile: '9876501234',
+          openingBalance: 5000,
+        }),
+      })
+      assert.equal(snapHotelRes.status, 201)
+      const snapHotelData = await snapHotelRes.json()
+      const snapHotelId = snapHotelData.hotel.id
+
+      // 2. Create first invoice for ₹10,000 -> total outstanding at creation = ₹15,000
+      const bill1Res = await fetch(`${BASE_URL}/api/bills`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          hotelId: snapHotelId,
+          date: '2026-12-28',
+          items: [{ itemName: 'Boneless Chicken', quantityKg: 50, originalRatePerKg: 200, discountPerKg: 0 }],
+          advancePaid: 0,
+          paymentMode: 'Credit',
+        }),
+      })
+      assert.equal(bill1Res.status, 201)
+      const bill1Data = await bill1Res.json()
+      const bill1Id = bill1Data.bill.id
+      assert.equal(bill1Data.bill.previousOutstandingBalance, 5000)
+      assert.equal(bill1Data.bill.finalPayableAmount, 10000)
+      assert.equal(bill1Data.bill.outstandingBalanceSnapshot, 15000)
+
+      // 3. Make a payment of ₹5,000 -> live outstanding becomes ₹10,000
+      const payRes = await fetch(`${BASE_URL}/api/payments`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          hotelId: snapHotelId,
+          amount: 5000,
+          paymentDate: '2026-12-28',
+          paymentMode: 'Cash',
+          notes: 'Partial settlement',
+        }),
+      })
+      assert.equal(payRes.status, 201)
+
+      const liveHotelRes = await fetch(`${BASE_URL}/api/hotels/${snapHotelId}`, {
+        headers: { Cookie: freshCookie },
+      })
+      const liveHotelData = await liveHotelRes.json()
+      assert.equal(liveHotelData.hotel.outstandingBalance, 10000)
+
+      // 4. Reopen original invoice -> must still display ₹15,000 snapshot
+      const reopenRes = await fetch(`${BASE_URL}/api/bills/${bill1Id}`, {
+        headers: { Cookie: freshCookie },
+      })
+      assert.equal(reopenRes.status, 200)
+      const reopenData = await reopenRes.json()
+      assert.equal(reopenData.bill.previousOutstandingBalance, 5000)
+      assert.equal(reopenData.bill.outstandingBalanceSnapshot, 15000)
+
+      // 5. Create second invoice for ₹4,000 -> captures ₹10,000 prev outstanding & ₹14,000 total due
+      const bill2Res = await fetch(`${BASE_URL}/api/bills`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          hotelId: snapHotelId,
+          date: '2026-12-28',
+          items: [{ itemName: 'Curry Chicken', quantityKg: 20, originalRatePerKg: 200, discountPerKg: 0 }],
+          advancePaid: 0,
+          paymentMode: 'Credit',
+        }),
+      })
+      assert.equal(bill2Res.status, 201)
+      const bill2Data = await bill2Res.json()
+      assert.equal(bill2Data.bill.previousOutstandingBalance, 10000)
+      assert.equal(bill2Data.bill.finalPayableAmount, 4000)
+      assert.equal(bill2Data.bill.outstandingBalanceSnapshot, 14000)
+
+      // 6. Verify original invoice snapshot is still ₹15,000
+      const reopenAgainRes = await fetch(`${BASE_URL}/api/bills/${bill1Id}`, {
+        headers: { Cookie: freshCookie },
+      })
+      const reopenAgainData = await reopenAgainRes.json()
+      assert.equal(reopenAgainData.bill.outstandingBalanceSnapshot, 15000)
+    })
   } finally {
     await stopServer(server)
     fs.rmSync(tmpDir, { recursive: true, force: true })

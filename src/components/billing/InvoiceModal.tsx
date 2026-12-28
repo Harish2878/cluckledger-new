@@ -38,6 +38,12 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
   const shopContact = user.shopContact || DEFAULT_SHOP_CONTACT
   const shopAddress = user.shopAddress || DEFAULT_SHOP_ADDRESS
 
+  // Historical balance snapshots stored permanently on the bill (never use live hotel balance)
+  const hasPreviousSnapshot =
+    bill.previousOutstandingBalance !== null && bill.previousOutstandingBalance !== undefined
+  const hasTotalDueSnapshot =
+    bill.outstandingBalanceSnapshot !== null && bill.outstandingBalanceSnapshot !== undefined
+
   const handlePrint = () => {
     window.print()
   }
@@ -98,16 +104,21 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
 
     doc.text(`Payment Method: ${bill.paymentMode}`, 130, 55)
     doc.text(`Total Weight: ${bill.totalQuantityKg.toFixed(2)} KG`, 130, 60)
-    doc.text(`Final Payable: Rs.${bill.finalPayableAmount.toFixed(2)}`, 130, 65)
-    if (hotel) {
-      doc.text(
-        hotel.outstandingBalance > 0
-          ? `Hotel Outstanding: Rs.${hotel.outstandingBalance.toFixed(2)}`
-          : `Advance Credit: Rs.${hotel.advanceCredit.toFixed(2)}`,
-        130,
-        70
-      )
-    }
+    doc.text(`Current Invoice Amount: Rs.${bill.finalPayableAmount.toFixed(2)}`, 130, 65)
+    doc.text(
+      hasPreviousSnapshot
+        ? `Prev. Outstanding: Rs.${Number(bill.previousOutstandingBalance).toFixed(2)}`
+        : 'Prev. Outstanding: Not recorded',
+      130,
+      70
+    )
+    doc.text(
+      hasTotalDueSnapshot
+        ? `Total Due at Creation: Rs.${Number(bill.outstandingBalanceSnapshot).toFixed(2)}`
+        : 'Total Due at Creation: Not recorded',
+      130,
+      75
+    )
 
     // Itemized Table including Original Rate, Discount/KG, Final Rate, Original Amount, Total Discount, Final Amount
     const rows = bill.items.map((it, idx) => [
@@ -123,7 +134,7 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
     ])
 
     autoTable(doc, {
-      startY: 80,
+      startY: 82,
       head: [
         [
           '#',
@@ -166,7 +177,7 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
     doc.text(`- Rs. ${bill.totalDiscountAmount.toFixed(2)}`, 196, y + 6, { align: 'right' })
 
     doc.setFont('helvetica', 'bold')
-    doc.text('Final Payable Amount:', lx, y + 12)
+    doc.text('Current Invoice Amount:', lx, y + 12)
     doc.text(`Rs. ${bill.finalPayableAmount.toFixed(2)}`, 196, y + 12, { align: 'right' })
 
     doc.setFont('helvetica', 'normal')
@@ -175,8 +186,32 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
 
     doc.setFont('helvetica', 'bold')
     doc.setTextColor(220, 38, 38)
-    doc.text('Remaining Balance:', lx, y + 24)
+    doc.text('Invoice Remaining Balance:', lx, y + 24)
     doc.text(`Rs. ${bill.remainingBalance.toFixed(2)}`, 196, y + 24, { align: 'right' })
+
+    doc.setTextColor(51, 65, 85)
+    doc.setFont('helvetica', 'normal')
+    doc.text('Previous Outstanding Balance:', lx, y + 30)
+    doc.text(
+      hasPreviousSnapshot
+        ? `Rs. ${Number(bill.previousOutstandingBalance).toFixed(2)}`
+        : 'Not recorded',
+      196,
+      y + 30,
+      { align: 'right' }
+    )
+
+    doc.setFont('helvetica', 'bold')
+    doc.setTextColor(11, 25, 44)
+    doc.text('Total Amount Due at Creation:', lx, y + 36)
+    doc.text(
+      hasTotalDueSnapshot
+        ? `Rs. ${Number(bill.outstandingBalanceSnapshot).toFixed(2)}`
+        : 'Not recorded',
+      196,
+      y + 36,
+      { align: 'right' }
+    )
 
     if (bill.notes) {
       doc.setTextColor(100, 116, 139)
@@ -188,10 +223,10 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
     doc.setTextColor(100, 116, 139)
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(8)
-    doc.line(14, y + 42, 74, y + 42)
-    doc.line(140, y + 42, 196, y + 42)
-    doc.text(`Authorized Signatory (${shopName})`, 14, y + 46)
-    doc.text('Hotel Receiver Signature', 140, y + 46)
+    doc.line(14, y + 52, 74, y + 52)
+    doc.line(140, y + 52, 196, y + 52)
+    doc.text(`Authorized Signatory (${shopName})`, 14, y + 56)
+    doc.text('Hotel Receiver Signature', 140, y + 56)
 
     // Consistent Branded Invoice Footer
     doc.setDrawColor(226, 232, 240)
@@ -308,7 +343,15 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
                 Total Net Weight: <strong className="text-[#0b192c]">{bill.totalQuantityKg.toFixed(2)} KG</strong>
               </div>
               <div>
-                Bill Payable Amount: <strong className="text-[#0b192c]">{formatINR(bill.finalPayableAmount)}</strong>
+                Current Invoice Amount: <strong className="text-[#0b192c]">{formatINR(bill.finalPayableAmount)}</strong>
+              </div>
+              <div>
+                Total Due at Invoice Creation:{' '}
+                <strong className="text-[#0b192c]">
+                  {hasTotalDueSnapshot
+                    ? formatINR(Number(bill.outstandingBalanceSnapshot))
+                    : 'Not recorded (Legacy)'}
+                </strong>
               </div>
             </div>
           </div>
@@ -384,23 +427,33 @@ export default function InvoiceModal({ bill, user, hotel, autoPrint, onClose }: 
                 <span>- {formatINR(bill.totalDiscountAmount)}</span>
               </div>
               <div className="flex justify-between text-sm font-black text-[#0b192c] pt-1.5 border-t border-slate-200">
-                <span>Final Payable Amount:</span>
+                <span>Current Invoice Amount:</span>
                 <span>{formatINR(bill.finalPayableAmount)}</span>
               </div>
               <div className="flex justify-between text-slate-700 pt-1">
-                <span>Amount Paid:</span>
+                <span>Amount Paid (This Invoice):</span>
                 <strong className="text-emerald-700">{formatINR(bill.amountPaid)}</strong>
               </div>
-              <div className="flex justify-between text-sm font-black text-red-600 pt-1.5 border-t-2 border-red-200">
-                <span>Remaining Balance:</span>
+              <div className="flex justify-between text-xs font-bold text-red-600 pt-1 border-t border-slate-200">
+                <span>Invoice Remaining Balance:</span>
                 <span>{formatINR(bill.remainingBalance)}</span>
               </div>
-              {hotel && (
-                <div className="flex justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200">
-                  <span>Hotel Total Outstanding (All Bills):</span>
-                  <strong className="text-[#0b192c]">{formatINR(hotel.outstandingBalance)}</strong>
-                </div>
-              )}
+              <div className="flex justify-between text-xs text-slate-600 pt-1.5 border-t border-slate-200">
+                <span>Previous Outstanding Balance:</span>
+                <strong className="text-[#0b192c]">
+                  {hasPreviousSnapshot
+                    ? formatINR(Number(bill.previousOutstandingBalance))
+                    : 'Not recorded (Legacy)'}
+                </strong>
+              </div>
+              <div className="flex justify-between text-sm font-black text-red-600 pt-1.5 border-t-2 border-red-200">
+                <span>Total Amount Due at Invoice Creation:</span>
+                <span>
+                  {hasTotalDueSnapshot
+                    ? formatINR(Number(bill.outstandingBalanceSnapshot))
+                    : 'Not recorded (Legacy)'}
+                </span>
+              </div>
             </div>
           </div>
 

@@ -92,6 +92,8 @@ export interface Bill {
   finalPayableAmount: number
   amountPaid: number
   remainingBalance: number
+  previousOutstandingBalance?: number | null
+  outstandingBalanceSnapshot?: number | null
   paymentStatus: PaymentStatus
   paymentMode: PaymentMode
   notes?: string
